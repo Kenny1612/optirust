@@ -469,18 +469,10 @@ mod tray {
         quit: MenuItem,
     }
 
-    /// Carré arrondi bleu (couleur d'accent de l'interface), 32×32.
+    /// Logo de l'application, 32×32.
     fn icon() -> Option<Icon> {
-        let n = 32;
-        let rgba = (0..n * n)
-            .flat_map(|i| {
-                let (x, y) = ((i % n) as f32 - 15.5, (i / n) as f32 - 15.5);
-                let d = (x.abs() - 9.0).max(0.0).hypot((y.abs() - 9.0).max(0.0));
-                let a = ((7.5 - d).clamp(0.0, 1.0) * 255.0) as u8;
-                [10, 132, 255, a]
-            })
-            .collect();
-        Icon::from_rgba(rgba, n as u32, n as u32).ok()
+        let (rgba, w, h) = crate::logo_rgba(true);
+        Icon::from_rgba(rgba, w, h).ok()
     }
 
     fn open_gui() {

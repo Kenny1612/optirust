@@ -20,6 +20,7 @@ OutputBaseFilename=optirust-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=assets\icon.ico
 UninstallDisplayIcon={app}\optirust-gui.exe
 
 [Languages]

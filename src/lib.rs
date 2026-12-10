@@ -594,3 +594,28 @@ mod tests {
         assert!(d.starts_with("20") && d.ends_with("UTC") && d.len() == 20, "{d}");
     }
 }
+
+/// Logo de l'application (PNG embarqué) en RGBA 8 bits: (pixels, largeur, hauteur).
+/// `small`: version 32 px pour la zone de notification, sinon 256 px.
+pub fn logo_rgba(small: bool) -> (Vec<u8>, u32, u32) {
+    let bytes: &[u8] = if small { include_bytes!("../assets/icon-32.png") } else { include_bytes!("../assets/icon.png") };
+    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
+    dec.set_transformations(png::Transformations::EXPAND);
+    let mut r = dec.read_info().expect("logo PNG embarqué");
+    let mut buf = vec![0; r.output_buffer_size().expect("taille du logo")];
+    let info = r.next_frame(&mut buf).expect("logo PNG embarqué");
+    assert_eq!(info.color_type, png::ColorType::Rgba, "le logo doit être en RGBA");
+    buf.truncate(info.buffer_size());
+    (buf, info.width, info.height)
+}
+
+#[cfg(test)]
+mod logo_tests {
+    #[test]
+    fn logo_se_decode() {
+        for (small, n) in [(true, 32), (false, 256)] {
+            let (px, w, h) = super::logo_rgba(small);
+            assert_eq!((w, h, px.len()), (n, n, (n * n * 4) as usize));
+        }
+    }
+}

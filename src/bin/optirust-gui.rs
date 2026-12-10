@@ -968,6 +968,7 @@ struct App {
     hwnd: Option<isize>,
     nvidia: Option<Result<bool, String>>,
     onboard: Option<Onboard>,
+    logo: egui::TextureHandle,
     onboarded: bool,
     bench: Option<BenchRun>,
     ocfg_checked: Instant,
@@ -1154,6 +1155,10 @@ impl App {
             shortcuts: None,
             nvidia: None,
             onboard: None,
+            logo: {
+                let (rgba, w, h) = optirust::logo_rgba(false);
+                cc.egui_ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba), egui::TextureOptions::LINEAR)
+            },
             onboarded: prefs["onboarded"].as_bool().unwrap_or(false),
             bench: None,
             ocfg_checked: Instant::now(),
@@ -2540,15 +2545,14 @@ impl App {
         let usage = self.onboard.as_ref().map_or(0, |o| o.usage);
         let profile = [1, 2, 0][usage.min(2)]; // compétition, streaming, polyvalent
         let count = self.profile_count(tweaks::PROFILES[profile].0);
+        let logo = self.logo.id();
         let Some(ob) = &mut self.onboard else { return };
         let mut finish: Option<bool> = None;
         let modal = egui::Modal::new(Id::unique("onboard")).backdrop_color(Color32::from_black_alpha(110)).frame(Frame::new().fill(pal().card).corner_radius(22.0)).show(ctx, |ui| {
             ui.set_width(520.0);
             glass_card(ui, 22.0, 30, |ui| {
                 ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-                    ui.painter().rect_filled(r, 11.0, pal().accent);
-                    ui.painter().text(r.center(), Align2::CENTER_CENTER, "⚡", FontId::proportional(20.0), Color32::WHITE);
+                    ui.add(egui::Image::new((logo, vec2(40.0, 40.0))));
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.label(bold("Bienvenue dans optirust", 17.0));
@@ -4678,9 +4682,7 @@ impl eframe::App for App {
                 glass_card(ui, 22.0, 12, |ui| {
                     ui.set_min_height(ui.available_height());
                     ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-                        ui.painter().rect_filled(r, 9.0, p.accent);
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, "⚡", FontId::proportional(16.0), Color32::WHITE);
+                        ui.add(egui::Image::new((self.logo.id(), vec2(32.0, 32.0))));
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.label(bold("optirust", 17.0));
@@ -5033,6 +5035,10 @@ fn gui() -> eframe::Result {
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([1040.0, 640.0])
             .with_title("optirust")
+            .with_icon({
+                let (rgba, width, height) = optirust::logo_rgba(false);
+                std::sync::Arc::new(egui::IconData { rgba, width, height })
+            })
             .with_transparent(cfg!(windows)), // pour le flou natif de Windows 11
         ..Default::default()
     };
