@@ -258,29 +258,6 @@ pub(crate) fn keycap(ui: &mut Ui, text: &str) {
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, p.text);
 }
 
-/// Anneau de progression façon « Activité ».
-pub(crate) fn ring(ui: &mut Ui, frac: f32, size: f32) {
-    let p = pal();
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    let (c, r, w) = (rect.center(), size / 2.0 - 10.0, 15.0);
-    ui.painter().circle_stroke(c, r, Stroke::new(w, p.accent.gamma_multiply(0.18)));
-    let n = 120;
-    let pts: Vec<Pos2> = (0..=((n as f32 * frac.clamp(0.0, 1.0)) as usize))
-        .map(|i| {
-            let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * i as f32 / n as f32;
-            c + vec2(a.cos(), a.sin()) * r
-        })
-        .collect();
-    if pts.len() > 1 {
-        ui.painter().add(Shape::line(pts.clone(), Stroke::new(w, p.accent)));
-        for q in [pts[0], *pts.last().unwrap()] {
-            ui.painter().circle_filled(q, w / 2.0, p.accent);
-        }
-    }
-    let big = FontId::new(28.0, FontFamily::Name("bold".into()));
-    ui.painter().text(c - vec2(0.0, 6.0), Align2::CENTER_CENTER, format!("{:.0} %", frac * 100.0), big, p.text);
-    ui.painter().text(c + vec2(0.0, 18.0), Align2::CENTER_CENTER, "optimisé", FontId::proportional(12.0), p.text2);
-}
 
 pub(crate) fn separator(ui: &mut Ui) {
     let r = ui.available_rect_before_wrap();

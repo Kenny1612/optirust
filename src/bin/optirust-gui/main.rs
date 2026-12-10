@@ -155,8 +155,10 @@ fn apply_style(ctx: &egui::Context) {
     });
 }
 
+mod charts;
 mod pages;
 mod widgets;
+use charts::*;
 use widgets::*;
 
 // ---------- Application ----------
@@ -336,6 +338,7 @@ enum Filter {
 }
 
 enum Msg {
+    Boots(Vec<(String, f32)>),
     Done(Option<String>),
     Info(sys::Info),
     Metrics(sys::Metrics),
@@ -572,6 +575,16 @@ struct App {
     /// Moniteur de la page Moniteur (créé à l'ouverture de la page, arrêté en la quittant).
     mon: Option<(perf::Monitor, Instant)>,
     mon_hist: Vec<perf::Sample>,
+    /// Période des courbes du Moniteur: 0 = 1 min, 1 = 5 min, 2 = 15 min.
+    mon_window: usize,
+    /// Charge par cœur (grille de chaleur du Moniteur).
+    cores: Option<(sysinfo::System, Instant)>,
+    /// Résultats successifs du test de latence, par service (ms), pour la courbe.
+    ping_hist: Vec<Vec<f64>>,
+    /// Relance le test de latence toutes les 15 s tant que l'onglet est ouvert.
+    ping_auto: Option<Instant>,
+    /// Durées des derniers démarrages de Windows: (date, secondes).
+    boots: Option<Vec<(String, f32)>>,
     drivers: Option<Vec<apps::Driver>>,
     tasks: Option<Vec<apps::Task>>,
     disk_root: String,
@@ -765,6 +778,11 @@ impl App {
             prog_filter: String::new(),
             mon: None,
             mon_hist: vec![],
+            mon_window: 0,
+            cores: None,
+            ping_hist: vec![vec![]; extra::GAME_HOSTS.len()],
+            ping_auto: None,
+            boots: None,
             drivers: None,
             tasks: None,
             disk_root: std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_else(|_| "C:\\".into()),
@@ -1572,7 +1590,15 @@ impl App {
                 Msg::Apps(st, pr) => {
                     (self.startup, self.programs) = (Some(st), Some(pr));
                 }
-                Msg::Ping(i, v) => self.ping[i] = Some(v),
+                Msg::Ping(i, v) => {
+                    if let Some((ms, _)) = v {
+                        self.ping_hist[i].push(ms);
+                        let n = self.ping_hist[i].len().saturating_sub(40);
+                        self.ping_hist[i].drain(..n);
+                    }
+                    self.ping[i] = Some(v);
+                }
+                Msg::Boots(v) => self.boots = Some(v),
                 Msg::Wifi(v) => (self.wifi, self.loading) = (Some(v), self.loading.replace("wifi", "")),
                 Msg::Upgrades(v) => (self.upgrades, self.loading) = (Some(v), self.loading.replace("upgrades", "")),
                 Msg::Services(v) => (self.services, self.loading) = (Some(v), self.loading.replace("services", "")),
@@ -1968,27 +1994,6 @@ const PIE: [Color32; 9] = [
     Color32::from_rgb(142, 142, 147),
 ];
 
-/// Camembert: une part par (fraction, couleur), depuis midi dans le sens des aiguilles.
-fn pie(ui: &Ui, rect: Rect, slices: &[(f32, Color32)]) {
-    let (c, r) = (rect.center(), rect.width().min(rect.height()) / 2.0);
-    let mut m = egui::epaint::Mesh::default();
-    let mut a0 = -std::f32::consts::FRAC_PI_2;
-    for (frac, color) in slices {
-        let a1 = a0 + frac * std::f32::consts::TAU;
-        let steps = ((frac * 120.0).ceil() as usize).max(1);
-        let ci = m.vertices.len() as u32;
-        m.colored_vertex(c, *color);
-        for s in 0..=steps {
-            let a = a0 + (a1 - a0) * s as f32 / steps as f32;
-            m.colored_vertex(c + r * vec2(a.cos(), a.sin()), *color);
-        }
-        for s in 0..steps as u32 {
-            m.add_triangle(ci, ci + 1 + s, ci + 2 + s);
-        }
-        a0 = a1;
-    }
-    ui.painter().add(Shape::mesh(m));
-}
 
 /// Ouvre un dossier, ou l'Explorateur sur un fichier sélectionné.
 fn open_path(p: &str) {

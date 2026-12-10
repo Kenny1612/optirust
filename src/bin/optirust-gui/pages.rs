@@ -6,6 +6,10 @@ use super::*;
 impl App {
     pub(crate) fn page_home(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
         let p = pal();
+        if self.drives.is_none() {
+            self.drives = Some(vec![]);
+            self.bg(|| Msg::Drives(disk::drives()));
+        }
         let (ok, total) = self.applied();
         let overlay_on = self.overlay_running();
         // Réglages remis à leur valeur d'origine par Windows (souvent après une mise à jour).
@@ -67,14 +71,22 @@ impl App {
                 }
             });
             card(&mut cols[1], |ui| {
+                // Score: 70 points pour les réglages appliqués, 30 pour l'espace libre du disque système (20 % libre = plein).
+                let tweaks = if total > 0 { ok as f32 / total as f32 } else { 0.0 };
+                let sys_drive = self.drives.as_deref().unwrap_or_default().iter().find(|d| d.root.starts_with("C:")).or(self.drives.as_ref().and_then(|d| d.first()));
+                let free = sys_drive.map(|d| d.free as f32 / d.total.max(1) as f32);
+                let score = tweaks * 70.0 + free.map_or(15.0, |f| (f / 0.2).min(1.0) * 30.0);
                 ui.horizontal(|ui| {
-                    ring(ui, if total > 0 { ok as f32 / total as f32 } else { 0.0 }, 156.0);
-                    ui.add_space(10.0);
+                    score_3d(ui, score, 190.0);
+                    ui.add_space(6.0);
                     ui.vertical(|ui| {
-                        ui.add_space(20.0);
-                        ui.label(bold(format!("{ok} sur {total}"), 24.0));
-                        ui.label(muted("réglages appliqués"));
-                        ui.add_space(8.0);
+                        ui.add_space(26.0);
+                        ui.label(bold("Score du PC", 17.0));
+                        let shown = count_up(ui, "ok", ok as f32, 1.0);
+                        ui.label(muted(format!("{shown:.0} sur {total} réglages appliqués")));
+                        if let Some(f) = free {
+                            ui.label(muted(format!("{:.0} % libre sur le disque système", f * 100.0)));
+                        }
                         ui.label(muted(format!("{} élément(s) sauvegardé(s)", backup_ids(&self.backup).len())));
                     });
                 });
@@ -778,6 +790,22 @@ impl App {
                 }
             });
         }
+        if sessions.len() >= 2 {
+            let (sa, sb) = (&sessions[self.cmp.0.min(sessions.len() - 1)], &sessions[self.cmp.1.min(sessions.len() - 1)]);
+            section(ui, "En graphiques");
+            card(ui, |ui| {
+                compare_bars(ui, "FPS moyens", sa.avg_fps, sb.avg_fps, "");
+                ui.add_space(6.0);
+                compare_bars(ui, "1 % low", sa.low1, sb.low1, "");
+                ui.add_space(6.0);
+                compare_bars(ui, "Saccades", sa.stutters as f32, sb.stutters as f32, "");
+                ui.add_space(12.0);
+                ui.label(bold("Temps entre deux images", 14.0));
+                ui.label(muted("Gris: avant, bleu: après. Plus les barres sont à gauche et serrées, plus le jeu est fluide."));
+                ui.add_space(6.0);
+                histogram(ui, 140.0, &sa.hist, &sb.hist);
+            });
+        }
         section(ui, &format!("{} session(s)", sessions.len()));
         card(ui, |ui| {
             for (i, s) in sessions.iter().enumerate() {
@@ -1078,6 +1106,8 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.set_min_height(46.0);
                             ui.vertical(|ui| {
+                                // Laisse la place des touches et du bouton à droite: le texte passe à la ligne.
+                                ui.set_max_width((ui.available_width() - 240.0).max(160.0));
                                 ui.add_space(4.0);
                                 ui.label(title);
                                 ui.label(muted(sub));
@@ -1959,23 +1989,16 @@ impl App {
                     });
                     ui.add_space(16.0);
                     ui.vertical(|ui| {
-                        let mut slices: Vec<(String, u64)> = rows.iter().take(8).map(|r| (r.0.clone(), r.1)).collect();
-                        let rest = here.saturating_sub(slices.iter().map(|x| x.1).sum());
-                        if rest > 0 {
-                            slices.push(("Autres".into(), rest));
+                        // Carte en blocs: les 30 plus gros éléments, un clic ouvre le dossier.
+                        ui.set_width(w * 0.34);
+                        let top: Vec<(String, u64)> = rows.iter().take(30).map(|r| (r.0.clone(), r.1)).collect();
+                        if let Some(i) = treemap(ui, 360.0, &top, &|b| human(b))
+                            && let Some(n) = rows[i].2
+                        {
+                            *act = Some(Act::Nav(n));
                         }
-                        let colors = PIE;
-                        let side = (w * 0.34).min(260.0);
-                        let (r, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
-                        pie(ui, r, &slices.iter().enumerate().map(|(i, x)| (x.1 as f32 / here as f32, colors[i % colors.len()])).collect::<Vec<_>>());
-                        ui.add_space(8.0);
-                        for (i, (name, size)) in slices.iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                let (sw, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                                ui.painter().rect_filled(sw, 3.0, colors[i % colors.len()]);
-                                ui.add(egui::Label::new(RichText::new(format!("{:.0} %  {name}", *size as f32 * 100.0 / here as f32)).size(12.5)).truncate());
-                            });
-                        }
+                        ui.add_space(6.0);
+                        ui.label(muted("Plus le bloc est grand, plus il pèse. Cliquez un dossier pour y entrer."));
                     });
                 });
             }
@@ -2154,8 +2177,22 @@ impl App {
         if last.elapsed() >= Duration::from_secs(1) {
             *last = Instant::now();
             self.mon_hist.push(mon.sample());
-            let n = self.mon_hist.len().saturating_sub(120);
+            let n = self.mon_hist.len().saturating_sub(900);
             self.mon_hist.drain(..n);
+        }
+        if self.cores.is_none()
+            && let Ok(sys) = sysinfo::System::new()
+        {
+            self.cores = Some((sys, Instant::now() - Duration::from_secs(2)));
+        }
+        if let Some((sys, at)) = &mut self.cores
+            && at.elapsed() >= Duration::from_secs(1)
+        {
+            *at = Instant::now();
+            sys.refresh_cpu_usage();
+        }
+        if self.boots.is_none() {
+            self.lazy("boots", || Msg::Boots(extra::boot_times()));
         }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
         let h = &self.mon_hist;
@@ -2164,23 +2201,32 @@ impl App {
         let top = |v: &[f32], min: f32| v.iter().copied().fold(min, f32::max) * 1.2;
         let opt = |v: Option<f32>, unit: &str| v.map_or("—".to_string(), |x| format!("{x:.0} {unit}"));
         let (vram, ping) = (series(&|x| x.vram_gb.map(|v| v as f32)), series(&|x| x.ping_ms.map(|v| v as f32)));
+        let ram_pct = (s.ram_used_gb / s.ram_total_gb.max(0.1) * 100.0) as f32;
+        // (titre, valeur, série, maximum, couleur, unité au survol)
         let tiles = [
-            ("Processeur", format!("{:.0} %", s.cpu), series(&|x| Some(x.cpu)), 100.0, p.accent),
-            ("Carte graphique", opt(s.gpu, "%"), series(&|x| x.gpu), 100.0, p.green),
+            ("Processeur", format!("{:.0} %", s.cpu), series(&|x| Some(x.cpu)), 100.0, p.accent, " %"),
+            ("Carte graphique", opt(s.gpu, "%"), series(&|x| x.gpu), 100.0, p.green, " %"),
             (
                 "Mémoire",
                 format!("{:.1} / {:.0} Go", s.ram_used_gb, s.ram_total_gb),
                 series(&|x| Some((x.ram_used_gb / x.ram_total_gb.max(0.1) * 100.0) as f32)),
                 100.0,
                 Color32::from_rgb(175, 82, 222),
+                " %",
             ),
-            ("Mémoire vidéo", s.vram_gb.map_or("—".into(), |v| format!("{v:.1} Go")), vram.clone(), top(&vram, 1.0), Color32::from_rgb(90, 200, 250)),
-            ("Température GPU", opt(s.gpu_temp, "°C"), series(&|x| x.gpu_temp), 100.0, p.orange),
-            ("Température processeur", opt(s.cpu_temp, "°C"), series(&|x| x.cpu_temp), 100.0, p.red),
-            ("Ping", s.ping_ms.map_or("—".into(), |v| format!("{v:.0} ms")), ping.clone(), top(&ping, 20.0), Color32::from_rgb(48, 176, 199)),
+            ("Mémoire vidéo", s.vram_gb.map_or("—".into(), |v| format!("{v:.1} Go")), vram.clone(), top(&vram, 1.0), Color32::from_rgb(90, 200, 250), " Go"),
+            ("Température GPU", opt(s.gpu_temp, "°C"), series(&|x| x.gpu_temp), 100.0, p.orange, " °C"),
+            ("Température processeur", opt(s.cpu_temp, "°C"), series(&|x| x.cpu_temp), 100.0, p.red, " °C"),
+            ("Ping", s.ping_ms.map_or("—".into(), |v| format!("{v:.0} ms")), ping.clone(), top(&ping, 20.0), Color32::from_rgb(48, 176, 199), " ms"),
         ];
+        ui.horizontal(|ui| {
+            ui.label(muted("Période"));
+            segmented(ui, "mon_window", &mut self.mon_window, &["1 min", "5 min", "15 min"], 70.0);
+        });
+        ui.add_space(8.0);
+        let window = [60, 300, 900][self.mon_window.min(2)];
         ui.columns(2, |cols| {
-            for (i, (title, value, v, max, color)) in tiles.iter().enumerate() {
+            for (i, (title, value, v, max, color, unit)) in tiles.iter().enumerate() {
                 let ui = &mut cols[i % 2];
                 card(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -2188,22 +2234,69 @@ impl App {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(bold(value, 17.0).color(*color)));
                     });
                     ui.add_space(6.0);
-                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::hover());
-                    ui.painter().rect_filled(r, 10.0, p.track.gamma_multiply(0.5));
-                    if v.len() > 1 {
-                        // Fenêtre fixe de 2 minutes: la courbe se remplit depuis la droite.
-                        let pts: Vec<Pos2> = v
-                            .iter()
-                            .enumerate()
-                            .map(|(j, x)| pos2(r.right() - 4.0 - (r.width() - 8.0) * (v.len() - 1 - j) as f32 / 119.0, r.bottom() - 4.0 - (r.height() - 8.0) * (x / max).clamp(0.0, 1.0)))
-                            .collect();
-                        ui.painter().add(Shape::line(pts, Stroke::new(2.0, *color)));
-                    }
+                    let decimals = if *unit == " Go" { 1 } else { 0 };
+                    area_chart(ui, 78.0, v, *max, window, *color, &|x| format!("{x:.decimals$}{unit}"));
                 });
                 ui.add_space(12.0);
             }
         });
-        ui.label(muted("Sur les 2 dernières minutes, mesure chaque seconde. Températures: selon ce que le PC expose (certains processeurs n'en donnent pas)."));
+        if let Some((sys, _)) = &self.cores {
+            let loads: Vec<f32> = sys.cpus().iter().map(|c| c.usage()).collect();
+            if !loads.is_empty() {
+                section(ui, "Charge par cœur");
+                card(ui, |ui| {
+                    ui.label(muted(format!("{} cœurs logiques. Un cœur toujours rouge pendant un jeu: le jeu est limité par le processeur.", loads.len())));
+                    ui.add_space(8.0);
+                    heat_grid(ui, &loads);
+                });
+            }
+        }
+        section(ui, "Votre PC en 3D");
+        card(ui, |ui| {
+            ui.label(muted("Chaque composant prend la couleur de sa charge: vert au repos, orange puis rouge quand il travaille."));
+            ui.add_space(6.0);
+            let gpu_load = s.gpu.unwrap_or(0.0);
+            let temp = |t: Option<f32>| t.map_or(String::new(), |t| format!(" · {t:.0} °C"));
+            let mut blocks = vec![
+                Block { pos: [0.0, -6.0, 0.0], size: [260.0, 6.0, 190.0], color: Color32::from_rgb(38, 56, 50), label: None },
+                Block { pos: [-50.0, 0.0, -30.0], size: [48.0, 8.0, 48.0], color: load_color(s.cpu), label: Some(format!("Processeur {:.0} %{}", s.cpu, temp(s.cpu_temp))) },
+                Block {
+                    pos: [10.0, 0.0, 50.0],
+                    size: [180.0, 26.0, 46.0],
+                    color: load_color(gpu_load),
+                    label: Some(format!("Carte graphique {}{}", opt(s.gpu, "%"), temp(s.gpu_temp))),
+                },
+                Block { pos: [-100.0, 0.0, 55.0], size: [36.0, 4.0, 24.0], color: shade(p.accent, 0.9), label: Some("SSD".into()) },
+            ];
+            for k in 0..4 {
+                let label = (k == 0).then(|| format!("Mémoire {:.1} / {:.0} Go", s.ram_used_gb, s.ram_total_gb));
+                blocks.push(Block { pos: [30.0 + k as f32 * 11.0, 0.0, -30.0], size: [5.0, 34.0, 84.0], color: load_color(ram_pct), label });
+            }
+            scene_3d(ui, 300.0, &blocks);
+        });
+        if let Some(boots) = self.boots.as_ref().filter(|b| !b.is_empty()) {
+            section(ui, "Démarrages de Windows");
+            card(ui, |ui| {
+                let last = boots.last().map_or(0.0, |b| b.1);
+                ui.label(muted(format!("Durée des {} derniers démarrages. Dernier: {last:.0} s. Moins de 30 s, c'est rapide.", boots.len())));
+                ui.add_space(8.0);
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 150.0), Sense::hover());
+                let max = boots.iter().map(|b| b.1).fold(30.0, f32::max) * 1.15;
+                let bw = r.width() / boots.len() as f32;
+                for (i, (date, secs)) in boots.iter().enumerate() {
+                    let shown = count_up(ui, ("boot", i), *secs, 0.8);
+                    let hh = (r.height() - 34.0) * shown / max;
+                    let x = r.left() + i as f32 * bw + bw * 0.2;
+                    let bar = Rect::from_min_max(pos2(x, r.bottom() - 18.0 - hh), pos2(x + bw * 0.6, r.bottom() - 18.0));
+                    let c = if *secs < 30.0 { p.green } else if *secs < 60.0 { p.orange } else { p.red };
+                    ui.painter().rect_filled(bar, 6.0, c);
+                    ui.painter().text(bar.center_top() - vec2(0.0, 4.0), Align2::CENTER_BOTTOM, format!("{shown:.0} s"), FontId::proportional(11.5), p.text);
+                    ui.painter().text(pos2(bar.center().x, r.bottom()), Align2::CENTER_BOTTOM, date, FontId::proportional(11.0), p.text2);
+                }
+            });
+        }
+        ui.add_space(8.0);
+        ui.label(muted("Mesure chaque seconde, gardée 15 minutes. Températures: selon ce que le PC expose (certains processeurs n'en donnent pas)."));
     }
 
     pub(crate) fn page_backups(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
@@ -2285,8 +2378,20 @@ impl App {
                     if pill(ui, "Lancer le test", Kind::Primary).clicked() {
                         *act = Some(Act::PingTest);
                     }
+                    if toggle(ui, self.ping_auto.is_some()).clicked() {
+                        self.ping_auto = if self.ping_auto.is_some() { None } else { Some(Instant::now() - Duration::from_secs(60)) };
+                    }
+                    ui.label(muted("Mesure continue"));
                 });
             });
+            // Mesure continue: un test toutes les 15 s tant que l'onglet est ouvert.
+            if let Some(at) = &mut self.ping_auto {
+                if at.elapsed() >= Duration::from_secs(15) {
+                    *at = Instant::now();
+                    *act = Some(Act::PingTest);
+                }
+                ui.ctx().request_repaint_after(Duration::from_secs(1));
+            }
             for (i, (name, _)) in extra::GAME_HOSTS.iter().enumerate() {
                 separator(ui);
                 ui.horizontal(|ui| {
@@ -2304,6 +2409,22 @@ impl App {
                         None => "—".into(),
                     };
                     ui.label(RichText::new(txt).size(13.0));
+                    // Courbe des derniers tests (la plus récente à droite).
+                    let hist = &self.ping_hist[i];
+                    if hist.len() > 1 {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let (r, resp) = ui.allocate_exact_size(vec2(160.0, 26.0), Sense::hover());
+                            let hi = hist.iter().copied().fold(1.0, f64::max) * 1.15;
+                            let pts: Vec<Pos2> = hist
+                                .iter()
+                                .enumerate()
+                                .map(|(j, v)| pos2(r.left() + r.width() * j as f32 / (hist.len() - 1) as f32, r.bottom() - r.height() * (*v / hi) as f32))
+                                .collect();
+                            ui.painter().add(Shape::line(pts, Stroke::new(1.5, p.accent)));
+                            let (lo, hi) = hist.iter().fold((f64::MAX, 0.0_f64), |(a, b), v| (a.min(*v), b.max(*v)));
+                            resp.on_hover_text(format!("{} tests · de {lo:.0} à {hi:.0} ms", hist.len()));
+                        });
+                    }
                 });
             }
         });

@@ -78,6 +78,8 @@ pub struct Summary {
     pub max_gpu_temp: Option<f32>,
     pub max_cpu_temp: Option<f32>,
     pub avg_ping: Option<f32>,
+    /// Répartition des temps d'image par cases de 1 ms (0 à 39 ms, la dernière regroupe le reste).
+    pub hist: Vec<u32>,
 }
 
 fn avg(v: &[f32]) -> Option<f32> {
@@ -106,6 +108,10 @@ pub fn summarize(path: &Path) -> Option<Summary> {
         frames.extend(c[10].split(';').filter_map(|x| x.parse::<f32>().ok()).filter(|x| *x > 0.0));
     }
     s.frames = frames.len();
+    s.hist = vec![0; 40];
+    for f in &frames {
+        s.hist[(*f as usize).min(39)] += 1;
+    }
     let total: f32 = frames.iter().sum();
     if total > 0.0 {
         s.avg_fps = frames.len() as f32 * 1000.0 / total;

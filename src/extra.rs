@@ -306,6 +306,22 @@ pub fn wifi() -> Vec<(String, Option<String>)> {
         .collect()
 }
 
+/// Durée des 10 derniers démarrages de Windows (date, secondes), du plus ancien au plus récent.
+/// Lu dans le journal « Diagnostics-Performance » (événement 100). Vide si le journal est désactivé.
+pub fn boot_times() -> Vec<(String, f32)> {
+    let script = "Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Diagnostics-Performance/Operational'; Id=100} -MaxEvents 10 -ErrorAction SilentlyContinue | \
+        ForEach-Object { $d = ([xml]$_.ToXml()).Event.EventData.Data; \
+        [pscustomobject]@{ date = $_.TimeCreated.ToString('dd/MM'); ms = [double](($d | Where-Object Name -eq 'BootTime').'#text') } } | ConvertTo-Json -Compress";
+    let mut v: Vec<(String, f32)> = crate::powershell_json(script, &[])
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| Some((e["date"].as_str()?.to_string(), e["ms"].as_f64()? as f32 / 1000.0)))
+        .filter(|(_, s)| *s > 0.0)
+        .collect();
+    v.reverse();
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
