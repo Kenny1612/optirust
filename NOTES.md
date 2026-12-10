@@ -1,0 +1,2 @@
+- Correction: l'icône de lune du thème Sombre s'affichait comme un carré.
+- Les notes de version sont maintenant écrites en français.

@@ -2140,7 +2140,7 @@ impl App {
                 },
                 |ui| {
                     let mut theme = DARK.load(Ordering::Relaxed) as usize;
-                    if segmented(ui, "theme2", &mut theme, &["☀ Clair", "☾ Sombre"], 104.0) {
+                    if segmented(ui, "theme2", &mut theme, &["☀ Clair", "🌙 Sombre"], 104.0) {
                         self.set_dark(theme == 1);
                     }
                 },
@@ -2985,7 +2985,7 @@ impl eframe::App for App {
                     ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                         ui.label(muted(format!("v{}{}", env!("CARGO_PKG_VERSION"), if cfg!(windows) { "" } else { " · démo" })));
                         let mut theme = DARK.load(Ordering::Relaxed) as usize;
-                        if segmented(ui, "theme", &mut theme, &["☀ Clair", "☾ Sombre"], 104.0) {
+                        if segmented(ui, "theme", &mut theme, &["☀ Clair", "🌙 Sombre"], 104.0) {
                             self.set_dark(theme == 1);
                         }
                     });

@@ -85,7 +85,7 @@ jobs:
           tag_name: ${{ steps.v.outputs.tag || github.ref_name }}
           target_commitish: ${{ github.sha }}
           prerelease: ${{ contains(steps.v.outputs.tag || github.ref_name, '-beta') }} # version 0.3.0-beta = canal bêta
-          generate_release_notes: true
+          body_path: NOTES.md # notes affichées dans l'onglet Mises à jour: à réécrire à chaque version
           files: |
             target/release/optirust.exe
             target/release/optirust-gui.exe
