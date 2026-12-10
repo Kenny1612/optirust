@@ -7,6 +7,7 @@ macro_rules! say {
 }
 
 pub mod agent;
+pub mod apps;
 pub mod bench;
 pub mod games;
 pub mod glass;

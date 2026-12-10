@@ -107,6 +107,13 @@ fn ping(ip: Ipv4Addr) -> Option<f64> {
 
 impl Monitor {
     pub fn new() -> Self {
+        Self::named("optirust-fps")
+    }
+
+    /// Session ETW distincte par utilisateur du moniteur (overlay, page Moniteur): deux
+    /// sessions du même nom s'arrêteraient l'une l'autre.
+    pub fn named(session: &str) -> Self {
+        let _ = session; // utilisé seulement sous Windows
         let presents: Presents = Arc::default();
         let conns: Conns = Arc::default();
         let ping_out: Arc<Mutex<(Option<f64>, String)>> = Arc::default();
@@ -134,7 +141,7 @@ impl Monitor {
         Monitor {
             sys: sysinfo::System::new().ok(),
             #[cfg(windows)]
-            _trace: win::start_trace("optirust-fps", presents.clone(), conns.clone()),
+            _trace: win::start_trace(session, presents.clone(), conns.clone()),
             #[cfg(windows)]
             gpu: win::Gpu::new(),
             #[cfg(windows)]

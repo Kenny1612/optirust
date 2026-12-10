@@ -174,6 +174,12 @@ pub fn clean_dirs(var: impl Fn(&str) -> Option<String>, extended: bool) -> Vec<(
         for sub in ["D3DSCache", r"NVIDIA\DXCache", r"NVIDIA\GLCache", r"AMD\DxCache", r"AMD\DxcCache", r"AMD\GLCache"] {
             v.push((l.join(sub), None));
         }
+        // Caches des navigateurs (ni mots de passe, ni historique, ni connexions).
+        for browser in [r"Google\Chrome", r"Microsoft\Edge", r"BraveSoftware\Brave-Browser"] {
+            for sub in [r"Cache\Cache_Data", "Code Cache", "GPUCache"] {
+                v.push((l.join(browser).join(r"User Data\Default").join(sub), None));
+            }
+        }
     }
     if extended {
         if let Some(r) = &root {

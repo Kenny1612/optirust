@@ -7,7 +7,7 @@ use eframe::egui::{
     RichText, Sense, Shadow, Shape, Stroke, TextStyle, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 use optirust::{
-    agent, bench, glass,
+    agent, apps, bench, glass,
     overlay::{self, OverlayCfg},
     perf::Sample,
     perf, session, sys, tune, tweaks, *,
@@ -430,6 +430,9 @@ enum Page {
     Sessions,
     Network,
     Clean,
+    Apps,
+    Tools,
+    Monitor,
     Backups,
     Log,
     Updates,
@@ -444,10 +447,23 @@ const PAGES: &[(Page, &str, &str, &str)] = &[
     (Page::Sessions, "⏱", "Sessions", "Enregistrez vos parties et comparez avant / après optimisation."),
     (Page::Network, "🌐", "Réseau", "Choisissez le serveur DNS le plus rapide depuis chez vous."),
     (Page::Clean, "🗑", "Nettoyage", "Libérez de l'espace et retirez les applications inutiles."),
+    (Page::Apps, "🧩", "Applications", "Programmes lancés au démarrage et programmes installés."),
+    (Page::Tools, "🔧", "Outils", "Mémoire, corbeille, disques, réseau et réparation de Windows en un clic."),
+    (Page::Monitor, "📈", "Moniteur", "Processeur, carte graphique, mémoire et températures en direct."),
     (Page::Backups, "⟲", "Sauvegardes", "Toutes les valeurs d'origine, restaurables à tout moment."),
     (Page::Log, "📄", "Journal", "Détail de chaque opération, aussi enregistré sur le disque."),
     (Page::Updates, "⬇", "Mises à jour", "Nouvelles versions, notes de version et retour à la version précédente."),
     (Page::Settings, "⚙", "Réglages", "Apparence, démarrage, configuration et assistance."),
+];
+
+/// Outils en un clic: (titre, description, commande, confirmation demandée).
+const TOOLS: &[(&str, &str, &str, bool)] = &[
+    ("Libérer la mémoire", "Vide la mémoire « en attente » de Windows. Utile avant de lancer un jeu.", "ram", false),
+    ("Vider la corbeille", "Supprime définitivement le contenu de la corbeille de tous les disques.", "PowerShell -NoProfile -Command Clear-RecycleBin -Force -ErrorAction SilentlyContinue", true),
+    ("Vider le cache DNS", "Corrige les sites qui ne s'ouvrent plus après un changement de réseau ou de DNS.", "ipconfig /flushdns", false),
+    ("Optimiser les disques", "TRIM pour les SSD, défragmentation pour les disques durs. Plusieurs minutes.", "defrag /C /O /H", false),
+    ("Réparer les fichiers de Windows", "DISM puis SFC: répare les fichiers système abîmés. 10 à 30 minutes.", "DISM /Online /Cleanup-Image /RestoreHealth && sfc /scannow", true),
+    ("Réinitialiser le réseau", "Remet à zéro Winsock et la pile TCP/IP en cas de problème de connexion. Redémarrage nécessaire.", "netsh winsock reset && netsh int ip reset", true),
 ];
 
 const PROFILE_NAMES: [&str; 3] = ["Équilibré", "Compétitif", "Streaming"];
@@ -474,6 +490,7 @@ enum Msg {
     Updated,
     Nvidia(Result<bool, String>),
     CleanSched(bool),
+    Apps(Vec<apps::StartupItem>, Vec<apps::Program>),
     BenchCpu(f64, f64, f64),
 }
 
@@ -498,6 +515,10 @@ enum Act {
     Report,
     CleanSched(bool),
     BenchImage,
+    LoadApps,
+    Startup(usize, bool),
+    Uninstall(usize),
+    Tool(usize),
     Export,
     Import(PathBuf),
     Nvidia(bool),
@@ -639,6 +660,13 @@ struct App {
     beta: bool,
     clean_sched: Option<bool>,
     bench_rect: egui::Rect,
+    startup: Option<Vec<apps::StartupItem>>,
+    programs: Option<Vec<apps::Program>>,
+    apps_loading: bool,
+    prog_filter: String,
+    /// Moniteur de la page Moniteur (créé à l'ouverture de la page, arrêté en la quittant).
+    mon: Option<(perf::Monitor, Instant)>,
+    mon_hist: Vec<perf::Sample>,
     #[cfg(windows)]
     hwnd: Option<isize>,
     nvidia: Option<Result<bool, String>>,
@@ -783,6 +811,12 @@ impl App {
             beta: prefs["beta"].as_bool().unwrap_or(false),
             clean_sched: None,
             bench_rect: egui::Rect::NOTHING,
+            startup: None,
+            programs: None,
+            apps_loading: false,
+            prog_filter: String::new(),
+            mon: None,
+            mon_hist: vec![],
             nvidia: None,
             onboard: None,
             onboarded: prefs["onboarded"].as_bool().unwrap_or(false),
@@ -1210,6 +1244,62 @@ impl App {
                     })
                 }),
             ),
+            Act::LoadApps => {
+                self.apps_loading = true;
+                let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+                std::thread::spawn(move || {
+                    let _ = tx.send(Msg::Apps(apps::startup(), apps::programs()));
+                    ctx.request_repaint();
+                });
+            }
+            Act::Startup(i, on) => {
+                let err = self.startup.as_mut().and_then(|v| v.get_mut(i)).and_then(|item| match apps::set_startup(item, on) {
+                    Ok(()) => {
+                        item.enabled = on;
+                        None
+                    }
+                    Err(e) => Some(format!("{}: {e}", item.name)),
+                });
+                if let Some(e) = err {
+                    self.notify(e);
+                }
+            }
+            Act::Uninstall(i) => {
+                if let Some(p) = self.programs.as_ref().and_then(|v| v.get(i)).cloned() {
+                    match apps::uninstall(&p) {
+                        Ok(()) => self.notify(format!("Désinstalleur de {} lancé. Cliquez sur Actualiser une fois terminé.", p.name)),
+                        Err(e) => self.notify(format!("{}: {e}", p.name)),
+                    }
+                }
+            }
+            Act::Tool(i) => {
+                let (title, _, cmd, _) = TOOLS[i];
+                self.job(
+                    title,
+                    Box::new(move |reg, out, _| {
+                        if cmd == "ram" {
+                            let before = tune::free_mb();
+                            let r = tune::purge_standby();
+                            let _ = writeln!(out, "Mémoire en attente: {r:?}");
+                            return Some(match r {
+                                Ok(()) => match (before, tune::free_mb()) {
+                                    (Some(a), Some(b)) => format!("Mémoire libérée: {:.0} Mo de plus disponibles.", (b - a).max(0.0)),
+                                    _ => "Mémoire en attente libérée.".into(),
+                                },
+                                Err(e) => format!("Impossible: {e}"),
+                            });
+                        }
+                        let _ = writeln!(out, "{title}: {cmd}");
+                        Some(match reg.run(cmd) {
+                            Ok(()) => format!("{title}: terminé."),
+                            Err(e) => {
+                                let _ = writeln!(out, "{title}: {e}");
+                                format!("{title}: échec ({e}).")
+                            }
+                        })
+                    }),
+                );
+            }
             Act::BenchImage => {
                 let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
                 let rect = self.bench_rect * self.ctx.pixels_per_point();
@@ -1329,6 +1419,9 @@ impl App {
                     self.update = Some(r);
                 }
                 Msg::CleanSched(on) => self.clean_sched = Some(on),
+                Msg::Apps(st, pr) => {
+                    (self.startup, self.programs, self.apps_loading) = (Some(st), Some(pr), false);
+                }
                 Msg::Nvidia(r) => self.nvidia = Some(r),
                 Msg::BenchCpu(a, p, c) => {
                     if let Some(b) = &mut self.bench {
@@ -2844,6 +2937,169 @@ impl App {
         });
     }
 
+    fn page_apps(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        if self.startup.is_none() && !self.apps_loading {
+            *act = Some(Act::LoadApps);
+        }
+        card(ui, |ui| {
+            row(
+                ui,
+                "Programmes de ce PC",
+                |ui| {
+                    ui.label(muted(if self.apps_loading { "Chargement…" } else { "Lus dans le registre et les dossiers Démarrage de Windows." }));
+                },
+                |ui| {
+                    if pill(ui, "Actualiser", Kind::Glass).clicked() {
+                        *act = Some(Act::LoadApps);
+                    }
+                },
+            );
+        });
+
+        section(ui, "Démarrage de Windows");
+        card(ui, |ui| {
+            ui.label(muted("Désactiver un programme l'empêche seulement de se lancer avec Windows, comme dans le Gestionnaire des tâches. Réactivable à tout moment."));
+            let list = self.startup.as_deref().unwrap_or_default();
+            if list.is_empty() && !self.apps_loading {
+                ui.label(muted("Aucun programme au démarrage."));
+            }
+            for (i, it) in list.iter().enumerate() {
+                separator(ui);
+                let cmd: String = it.command.chars().take(90).collect();
+                let more = if it.command.chars().count() > 90 { "…" } else { "" };
+                row(
+                    ui,
+                    &it.name,
+                    |ui| {
+                        ui.label(muted(format!("{} · {cmd}{more}", it.location)));
+                    },
+                    |ui| {
+                        if toggle(ui, it.enabled).clicked() {
+                            *act = Some(Act::Startup(i, !it.enabled));
+                        }
+                    },
+                );
+            }
+        });
+
+        section(ui, "Programmes installés");
+        card(ui, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.prog_filter).hint_text("🔍  Filtrer par nom ou éditeur").desired_width(300.0).margin(vec2(12.0, 8.0)));
+            let f = self.prog_filter.to_lowercase();
+            let list = self.programs.as_deref().unwrap_or_default();
+            for (i, pr) in list.iter().enumerate().filter(|(_, pr)| f.is_empty() || pr.name.to_lowercase().contains(&f) || pr.publisher.to_lowercase().contains(&f)) {
+                separator(ui);
+                let size = match pr.size_mb {
+                    Some(mb) if mb >= 1024.0 => format!(" · {:.1} Go", mb / 1024.0),
+                    Some(mb) => format!(" · {mb:.0} Mo"),
+                    None => String::new(),
+                };
+                row(
+                    ui,
+                    &pr.name,
+                    |ui| {
+                        ui.label(muted(format!("{}{size}", pr.publisher)));
+                    },
+                    |ui| {
+                        if pill(ui, "Désinstaller", Kind::Glass).clicked() {
+                            *act = Some(Act::Confirm(Confirm {
+                                title: format!("Désinstaller {} ?", pr.name),
+                                body: "Le désinstalleur du programme va s'ouvrir: suivez ses étapes. optirust ne peut pas annuler une désinstallation.".into(),
+                                danger: true,
+                                then: Box::new(Act::Uninstall(i)),
+                            }));
+                        }
+                    },
+                );
+            }
+        });
+    }
+
+    fn page_tools(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        card(ui, |ui| {
+            for (i, (title, sub, _, confirm)) in TOOLS.iter().enumerate() {
+                if i > 0 {
+                    separator(ui);
+                }
+                row(
+                    ui,
+                    title,
+                    |ui| {
+                        ui.label(muted(*sub));
+                    },
+                    |ui| {
+                        if pill(ui, "Lancer", Kind::Glass).clicked() {
+                            *act = Some(if *confirm {
+                                Act::Confirm(Confirm { title: format!("{title} ?"), body: (*sub).into(), danger: false, then: Box::new(Act::Tool(i)) })
+                            } else {
+                                Act::Tool(i)
+                            });
+                        }
+                    },
+                );
+            }
+        });
+        ui.label(muted("Le détail de chaque outil est écrit dans le Journal."));
+    }
+
+    fn page_monitor(&mut self, ui: &mut Ui) {
+        let p = pal();
+        let (mon, last) = self.mon.get_or_insert_with(|| (perf::Monitor::named("optirust-moniteur"), Instant::now() - Duration::from_secs(2)));
+        if last.elapsed() >= Duration::from_secs(1) {
+            *last = Instant::now();
+            self.mon_hist.push(mon.sample());
+            let n = self.mon_hist.len().saturating_sub(120);
+            self.mon_hist.drain(..n);
+        }
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+        let h = &self.mon_hist;
+        let Some(s) = h.last() else { return };
+        let series = |f: &dyn Fn(&Sample) -> Option<f32>| h.iter().filter_map(f).collect::<Vec<f32>>();
+        let top = |v: &[f32], min: f32| v.iter().copied().fold(min, f32::max) * 1.2;
+        let opt = |v: Option<f32>, unit: &str| v.map_or("—".to_string(), |x| format!("{x:.0} {unit}"));
+        let (vram, ping) = (series(&|x| x.vram_gb.map(|v| v as f32)), series(&|x| x.ping_ms.map(|v| v as f32)));
+        let tiles = [
+            ("Processeur", format!("{:.0} %", s.cpu), series(&|x| Some(x.cpu)), 100.0, p.accent),
+            ("Carte graphique", opt(s.gpu, "%"), series(&|x| x.gpu), 100.0, p.green),
+            (
+                "Mémoire",
+                format!("{:.1} / {:.0} Go", s.ram_used_gb, s.ram_total_gb),
+                series(&|x| Some((x.ram_used_gb / x.ram_total_gb.max(0.1) * 100.0) as f32)),
+                100.0,
+                Color32::from_rgb(175, 82, 222),
+            ),
+            ("Mémoire vidéo", s.vram_gb.map_or("—".into(), |v| format!("{v:.1} Go")), vram.clone(), top(&vram, 1.0), Color32::from_rgb(90, 200, 250)),
+            ("Température GPU", opt(s.gpu_temp, "°C"), series(&|x| x.gpu_temp), 100.0, p.orange),
+            ("Température processeur", opt(s.cpu_temp, "°C"), series(&|x| x.cpu_temp), 100.0, p.red),
+            ("Ping", s.ping_ms.map_or("—".into(), |v| format!("{v:.0} ms")), ping.clone(), top(&ping, 20.0), Color32::from_rgb(48, 176, 199)),
+        ];
+        ui.columns(2, |cols| {
+            for (i, (title, value, v, max, color)) in tiles.iter().enumerate() {
+                let ui = &mut cols[i % 2];
+                card(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(bold(*title, 14.5));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(bold(value, 17.0).color(*color)));
+                    });
+                    ui.add_space(6.0);
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::hover());
+                    ui.painter().rect_filled(r, 10.0, p.track.gamma_multiply(0.5));
+                    if v.len() > 1 {
+                        // Fenêtre fixe de 2 minutes: la courbe se remplit depuis la droite.
+                        let pts: Vec<Pos2> = v
+                            .iter()
+                            .enumerate()
+                            .map(|(j, x)| pos2(r.right() - 4.0 - (r.width() - 8.0) * (v.len() - 1 - j) as f32 / 119.0, r.bottom() - 4.0 - (r.height() - 8.0) * (x / max).clamp(0.0, 1.0)))
+                            .collect();
+                        ui.painter().add(Shape::line(pts, Stroke::new(2.0, *color)));
+                    }
+                });
+                ui.add_space(12.0);
+            }
+        });
+        ui.label(muted("Sur les 2 dernières minutes, mesure chaque seconde. Températures: selon ce que le PC expose (certains processeurs n'en donnent pas)."));
+    }
+
     fn page_backups(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
         let ids = backup_ids(&self.backup);
         card(ui, |ui| {
@@ -2944,6 +3200,9 @@ impl eframe::App for App {
             }
         }
 
+        if self.page != Page::Monitor && self.mon.is_some() {
+            (self.mon, self.mon_hist) = (None, vec![]); // arrête la mesure hors de la page Moniteur
+        }
         egui::Panel::left("nav")
             .resizable(false)
             .exact_size(250.0)
@@ -3025,6 +3284,9 @@ impl eframe::App for App {
                     Page::Log => self.page_log(ui),
                     Page::Sessions => self.page_sessions(ui, &mut act),
                     Page::Updates => self.page_updates(ui, &mut act),
+                    Page::Apps => self.page_apps(ui, &mut act),
+                    Page::Tools => self.page_tools(ui, &mut act),
+                    Page::Monitor => self.page_monitor(ui),
                     Page::Settings => self.page_settings(ui, &mut act),
                 });
                 ui.add_space(70.0);
