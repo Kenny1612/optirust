@@ -31,6 +31,7 @@ pub fn category(id: &str) -> &'static str {
         "SVC" => "Services",
         "SEC" => "Sécurité",
         "PREF" => "Préférences Windows",
+        "FEAT" => "Fonctions Windows",
         _ => "Autres",
     }
 }
@@ -211,6 +212,9 @@ pub fn all() -> Vec<Tweak> {
             r(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled", d(0)),
         ])
         .cmd("powercfg -h off", "powercfg -h on"),
+        t("PWR-04", "Réseau coupé pendant la veille moderne (S0), moins de réveils et de batterie perdue", 1, vec![
+            r(r"HKCU\Software\Policies\Microsoft\Power\PowerSettings\f15576e8-98b7-4186-b944-eafa664402d9", "ACSettingIndex", d(0)),
+        ]),
         // ---------- Timers ----------
         t("TMR-01", "Résolution de timer globale (Win 11)", 2, vec![
             r(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel", "GlobalTimerResolutionRequests", d(1)),
@@ -231,6 +235,13 @@ pub fn all() -> Vec<Tweak> {
         ),
         t("STO-01", "NTFS: plus de mise à jour de la date du dernier accès", 1, vec![r(FS, "NtfsDisableLastAccessUpdate", d(0x8000_0001))]),
         t("STO-02", "NTFS: plus de noms courts 8.3", 2, vec![r(FS, "NtfsDisable8dot3NameCreation", d(1))]),
+        t("STO-03", "Stockage réservé de Windows libéré (environ 7 Go)", 1, vec![]).cmd(
+            "DISM /Online /Set-ReservedStorageState /State:Disabled",
+            "DISM /Online /Set-ReservedStorageState /State:Enabled",
+        ),
+        t("STO-04", "Assistant de stockage désactivé (ne vide plus la corbeille ni les téléchargements tout seul)", 2, vec![
+            r(r"HKCU\Software\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy", "01", d(0)),
+        ]),
         // ---------- Réseau ----------
         t("NET-01", "Algorithme de Nagle désactivé (toutes interfaces)", 2, vec![
             r(TCP_IF, "TCPNoDelay", d(1)),
@@ -321,6 +332,19 @@ pub fn all() -> Vec<Tweak> {
             r(ADV, "LaunchTo", d(1)),
         ])
         .min_build(22000),
+        t("UI-12", "Explorateur: plus de détection du type de dossier (ouverture plus rapide)", 1, vec![
+            r(r"HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags\AllFolders\Shell", "FolderType", s("NotSpecified")),
+        ]),
+        t("UI-13", "Menu clic droit complet de Windows 10 (après redémarrage de l'Explorateur)", 1, vec![])
+            .cmd(
+                r#"reg add "HKCU\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32" /ve /f"#,
+                r#"reg delete "HKCU\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}" /f"#,
+            )
+            .min_build(22000),
+        t("UI-14", "Résultats « recommandés » du Microsoft Store dans la recherche désactivés", 1, vec![]).cmd(
+            r#"icacls "%LOCALAPPDATA%\Packages\Microsoft.WindowsStore_8wekyb3d8bbwe\LocalState\store.db" /deny *S-1-1-0:F"#,
+            r#"icacls "%LOCALAPPDATA%\Packages\Microsoft.WindowsStore_8wekyb3d8bbwe\LocalState\store.db" /remove:d *S-1-1-0"#,
+        ),
         // ---------- Télémétrie / pubs ----------
         t("TEL-01", "Télémétrie au minimum", 1, vec![r(r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", d(0))]),
         t("TEL-02", "Identifiant publicitaire désactivé", 1, vec![
@@ -390,6 +414,10 @@ pub fn all() -> Vec<Tweak> {
             r(r"HKCU\Software\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis", d(1)),
             r(r"HKLM\SOFTWARE\Policies\WindowsNotepad", "DisableAIFeatures", d(1)),
         ]),
+        t("TEL-14", "Assistant de téléchargement Logitech bloqué", 2, vec![]).cmd(
+            r#"(if not exist "%ProgramFiles%\LogiDownloadAssistant" mkdir "%ProgramFiles%\LogiDownloadAssistant") & icacls "%ProgramFiles%\LogiDownloadAssistant" /deny *S-1-1-0:(OI)(CI)W"#,
+            r#"icacls "%ProgramFiles%\LogiDownloadAssistant" /remove:d *S-1-1-0"#,
+        ),
         // ---------- Services ----------
         t("SVC-01", "Services de télémétrie désactivés (DiagTrack, dmwappushservice)", 1, vec![
             svc("DiagTrack", 4),
@@ -410,6 +438,10 @@ pub fn all() -> Vec<Tweak> {
         ]),
         t("TEL-13", "Logiciels constructeur injectés par le BIOS (WPBT) bloqués", 2, vec![
             r(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager", "DisableWpbtExecution", d(1)),
+        ]),
+        t("SEC-02", "Avertissement des fichiers Bureau à distance (.rdp) non signés désactivé (BAISSE LA SÉCURITÉ)", 3, vec![
+            r(r"HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services\Client", "RedirectionWarningDialogVersion", d(1)),
+            r(r"HKCU\Software\Microsoft\Terminal Server Client", "RdpLaunchConsentAccepted", d(1)),
         ]),
         // ---------- Préférences Windows (jamais incluses dans un profil) ----------
         t("PREF-01", "Mode sombre (Windows et applis)", 0, vec![
@@ -453,5 +485,46 @@ pub fn all() -> Vec<Tweak> {
             r(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "VerboseStatus", d(1)),
         ]),
         t("PREF-17", "Chemins de plus de 260 caractères autorisés", 0, vec![r(FS, "LongPathsEnabled", d(1))]),
+        // ---------- Fonctions Windows (jamais incluses dans un profil, redémarrage souvent requis) ----------
+        t("FEAT-01", ".NET Framework 3.5 et 4 (anciens jeux et logiciels)", 0, vec![]).cmd(
+            "DISM /Online /Enable-Feature /FeatureName:NetFx3 /FeatureName:NetFx4-AdvSrvs /All /NoRestart",
+            "DISM /Online /Disable-Feature /FeatureName:NetFx3 /FeatureName:NetFx4-AdvSrvs /NoRestart",
+        ),
+        t("FEAT-02", "Hyper-V (machines virtuelles; peut gêner certains anti-triche)", 0, vec![]).cmd(
+            "DISM /Online /Enable-Feature /FeatureName:Microsoft-Hyper-V-All /All /NoRestart",
+            "DISM /Online /Disable-Feature /FeatureName:Microsoft-Hyper-V-All /NoRestart",
+        ),
+        t("FEAT-03", "Sous-système Windows pour Linux (WSL)", 0, vec![]).cmd(
+            "DISM /Online /Enable-Feature /FeatureName:VirtualMachinePlatform /FeatureName:Microsoft-Windows-Subsystem-Linux /All /NoRestart",
+            "DISM /Online /Disable-Feature /FeatureName:VirtualMachinePlatform /FeatureName:Microsoft-Windows-Subsystem-Linux /NoRestart",
+        ),
+        t("FEAT-04", "Bac à sable Windows (Windows Pro uniquement)", 0, vec![]).cmd(
+            "DISM /Online /Enable-Feature /FeatureName:Containers-DisposableClientVM /All /NoRestart",
+            "DISM /Online /Disable-Feature /FeatureName:Containers-DisposableClientVM /NoRestart",
+        ),
+        t("FEAT-05", "Client NFS (partages réseau Linux/NAS)", 0, vec![]).cmd(
+            "DISM /Online /Enable-Feature /FeatureName:ServicesForNFS-ClientOnly /FeatureName:ClientForNFS-Infrastructure /FeatureName:NFS-Administration /All /NoRestart",
+            "DISM /Online /Disable-Feature /FeatureName:ServicesForNFS-ClientOnly /FeatureName:ClientForNFS-Infrastructure /FeatureName:NFS-Administration /NoRestart",
+        ),
+        t("FEAT-06", "Composants anciens: Lecteur Windows Media, DirectPlay (vieux jeux)", 0, vec![]).cmd(
+            "DISM /Online /Enable-Feature /FeatureName:WindowsMediaPlayer /FeatureName:MediaPlayback /FeatureName:DirectPlay /FeatureName:LegacyComponents /All /NoRestart",
+            "DISM /Online /Disable-Feature /FeatureName:WindowsMediaPlayer /FeatureName:MediaPlayback /FeatureName:DirectPlay /FeatureName:LegacyComponents /NoRestart",
+        ),
+        t("FEAT-07", "Serveur OpenSSH installé (non démarré)", 0, vec![]).cmd(
+            "powershell -NoProfile -Command \"Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0\"",
+            "powershell -NoProfile -Command \"Remove-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0\"",
+        ),
+        t("FEAT-08", "Menu de récupération F8 au démarrage", 0, vec![])
+            .cmd("bcdedit /set {current} bootmenupolicy legacy", "bcdedit /set {current} bootmenupolicy standard"),
+        t("FEAT-09", "Sauvegarde automatique du registre (dossier RegBack, 2 copies)", 0, vec![
+            r(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Configuration Manager", "EnablePeriodicBackup", d(1)),
+            r(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Configuration Manager", "BackupCount", d(2)),
+        ]),
+        t("PREF-18", "Nouvel Outlook désactivé (garde Outlook classique)", 0, vec![
+            r(r"HKCU\Software\Microsoft\Office\16.0\Outlook\Preferences", "UseNewOutlook", d(0)),
+            r(r"HKCU\Software\Microsoft\Office\16.0\Outlook\Options\General", "HideNewOutlookToggle", d(1)),
+            r(r"HKCU\Software\Policies\Microsoft\Office\16.0\Outlook\Options\General", "DoNewOutlookAutoMigration", d(0)),
+            r(r"HKCU\Software\Policies\Microsoft\Office\16.0\Outlook\Preferences", "NewOutlookMigrationUserSetting", d(0)),
+        ]),
     ]
 }

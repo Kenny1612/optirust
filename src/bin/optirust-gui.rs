@@ -473,6 +473,9 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     ("Nettoyage de disque Windows", "Ouvre l'outil de nettoyage intégré à Windows, toutes les catégories cochées.", "cleanmgr.exe /d C: /VERYLOWDISK", false),
     (NET_GAME, "Connexion TCP réglée pour le jeu: auto-réglage TCP désactivé, URO activé. Peut baisser les débits de téléchargement.", "netsh int tcp set global autotuninglevel=disabled & netsh int tcp set security profiles=disabled & netsh winsock set autotuning on & netsh int set global uro=enabled", false),
     (NET_DL, "Remet les réglages TCP par défaut de Windows (auto-réglage normal): débits maximum pour les téléchargements.", "netsh int tcp set global autotuninglevel=normal & netsh int tcp set security profiles=normal & netsh winsock set autotuning on & netsh int set global uro=enabled", false),
+    ("Réparer Windows Update", "Arrête les services de mise à jour, renomme leurs caches (SoftwareDistribution, catroot2) puis les relance. À faire si les mises à jour bloquent.", "net stop wuauserv & net stop bits & net stop cryptsvc & rd /s /q \"%SystemRoot%\\SoftwareDistribution.old\" & ren \"%SystemRoot%\\SoftwareDistribution\" SoftwareDistribution.old & rd /s /q \"%SystemRoot%\\System32\\catroot2.old\" & ren \"%SystemRoot%\\System32\\catroot2\" catroot2.old & net start cryptsvc & net start bits & net start wuauserv", true),
+    ("Réparer winget", "Réinscrit le Programme d'installation d'applications de Windows si la commande winget ne marche plus.", "powershell -NoProfile -Command \"Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\"", false),
+    ("Resynchroniser l'heure", "Remet l'horloge à l'heure exacte depuis Internet.", "net start w32time & w32tm /resync /force", false),
     ("Réinitialiser le réseau", "Remet à zéro Winsock et la pile TCP/IP en cas de problème de connexion. Redémarrage nécessaire.", "netsh winsock reset && netsh int ip reset", true),
 ];
 
@@ -484,22 +487,37 @@ const WINGET: &[(&str, &str, &str)] = &[
     ("Jeux", "EA App", "ElectronicArts.EADesktop"),
     ("Jeux", "Ubisoft Connect", "Ubisoft.Connect"),
     ("Jeux", "Battle.net", "Blizzard.BattleNet"),
+    ("Jeux", "League of Legends (EUW)", "RiotGames.LeagueOfLegends.EUW"),
+    ("Jeux", "Xbox", "9MV0B5HZVK9Z"),
+    ("Jeux", "Playnite", "Playnite.Playnite"),
     ("Navigateurs", "Firefox", "Mozilla.Firefox"),
     ("Navigateurs", "Chrome", "Google.Chrome"),
     ("Navigateurs", "Brave", "Brave.Brave"),
     ("Navigateurs", "LibreWolf", "LibreWolf.LibreWolf"),
     ("Communication", "Discord", "Discord.Discord"),
     ("Communication", "Thunderbird", "Mozilla.Thunderbird"),
+    ("Communication", "TeamSpeak", "TeamSpeakSystems.TeamSpeakClient"),
+    ("Communication", "Zoom", "Zoom.Zoom"),
+    ("Communication", "WhatsApp", "9NKSQGP7F2NH"),
+    ("Communication", "Telegram", "Telegram.TelegramDesktop"),
     ("Multimédia", "Spotify", "Spotify.Spotify"),
     ("Multimédia", "VLC", "VideoLAN.VLC"),
     ("Multimédia", "OBS Studio", "OBSProject.OBSStudio"),
     ("Multimédia", "ShareX", "ShareX.ShareX"),
+    ("Multimédia", "Audacity", "Audacity.Audacity"),
+    ("Multimédia", "HandBrake", "HandBrake.HandBrake"),
+    ("Multimédia", "GIMP", "GIMP.GIMP.3"),
+    ("Multimédia", "Medal", "Medal.TV"),
     ("Matériel", "HWiNFO", "REALiX.HWiNFO"),
     ("Matériel", "CPU-Z", "CPUID.CPU-Z"),
     ("Matériel", "GPU-Z", "TechPowerUp.GPU-Z"),
     ("Matériel", "MSI Afterburner", "Guru3D.Afterburner"),
     ("Matériel", "CrystalDiskInfo", "CrystalDewWorld.CrystalDiskInfo"),
     ("Matériel", "DDU (désinstalleur de pilotes)", "Wagnardsoft.DisplayDriverUninstaller"),
+    ("Matériel", "NVCleanstall", "TechPowerUp.NVCleanstall"),
+    ("Matériel", "Core Temp", "ALCPU.CoreTemp"),
+    ("Matériel", "OCCT", "OCBase.OCCT.Personal"),
+    ("Matériel", "Fan Control", "Rem0o.FanControl"),
     ("Utilitaires", "7-Zip", "7zip.7zip"),
     ("Utilitaires", "Everything", "voidtools.Everything"),
     ("Utilitaires", "PowerToys", "Microsoft.PowerToys"),
@@ -508,6 +526,36 @@ const WINGET: &[(&str, &str, &str)] = &[
     ("Utilitaires", "qBittorrent", "qBittorrent.qBittorrent"),
     ("Utilitaires", "Parsec", "Parsec.Parsec"),
     ("Utilitaires", "VS Code", "Microsoft.VisualStudioCode"),
+    ("Utilitaires", "Notepad++", "Notepad++.Notepad++"),
+    ("Utilitaires", "WinRAR", "RARLab.WinRAR"),
+    ("Utilitaires", "Revo Uninstaller", "RevoUninstaller.RevoUninstaller"),
+    ("Utilitaires", "Malwarebytes", "Malwarebytes.Malwarebytes"),
+    ("Utilitaires", "TeamViewer", "TeamViewer.TeamViewer"),
+    ("Utilitaires", "AnyDesk", "AnyDeskSoftwareGmbH.AnyDesk"),
+    ("Utilitaires", "Google Drive", "Google.GoogleDrive"),
+    ("Utilitaires", "Adobe Acrobat Reader", "Adobe.Acrobat.Reader.64-bit"),
+    ("Utilitaires", "LibreOffice", "TheDocumentFoundation.LibreOffice"),
+    ("Utilitaires", "Python 3", "Python.Python.3.13"),
+    ("Utilitaires", "Git", "Git.Git"),
+    ("Utilitaires", "Windows Terminal", "Microsoft.WindowsTerminal"),
+];
+
+/// Anciens panneaux de Windows: (nom, commande passée à `start`).
+const PANELS: &[(&str, &str)] = &[
+    ("Panneau de configuration", "control"),
+    ("Gestion de l'ordinateur", "compmgmt.msc"),
+    ("Programmes et fonctionnalités", "appwiz.cpl"),
+    ("Propriétés système", "sysdm.cpl"),
+    ("Connexions réseau", "ncpa.cpl"),
+    ("Options d'alimentation", "powercfg.cpl"),
+    ("Son", "mmsys.cpl"),
+    ("Souris", "main.cpl"),
+    ("Imprimantes", "shell:::{A8A91A66-3A7D-4424-8D24-04E180695C7A}"),
+    ("Date et heure", "timedate.cpl"),
+    ("Région", "intl.cpl"),
+    ("Pare-feu", "firewall.cpl"),
+    ("Sécurité et maintenance", "wscui.cpl"),
+    ("Restauration du système", "rstrui.exe"),
 ];
 
 const NET_GAME: &str = "Profil réseau Jeu";
@@ -730,7 +778,8 @@ struct App {
     startup: Option<Vec<apps::StartupItem>>,
     programs: Option<Vec<apps::Program>>,
     apps_loading: bool,
-    winget: Vec<&'static str>,
+    winget: Vec<String>,
+    winget_id: String,
     prog_filter: String,
     /// Moniteur de la page Moniteur (créé à l'ouverture de la page, arrêté en la quittant).
     mon: Option<(perf::Monitor, Instant)>,
@@ -900,6 +949,7 @@ impl App {
             programs: None,
             apps_loading: false,
             winget: vec![],
+            winget_id: String::new(),
             prog_filter: String::new(),
             mon: None,
             mon_hist: vec![],
@@ -1390,12 +1440,13 @@ impl App {
                     Box::new(move |reg, out, _| {
                         let fails: Vec<&str> = ids
                             .iter()
+                            .map(String::as_str)
+                            .filter(|id| winget_id_ok(id))
                             .filter(|id| {
                                 let cmd = format!("winget {verb} --id {id} -e --silent --accept-source-agreements");
                                 let _ = writeln!(out, "{cmd}");
                                 reg.run(&cmd).map_err(|e| writeln!(out, "  échec: {e}")).is_err()
                             })
-                            .copied()
                             .collect();
                         Some(if fails.is_empty() { format!("{} application(s): terminé.", ids.len()) } else { format!("Échec pour: {}. Voir le Journal.", fails.join(", ")) })
                     }),
@@ -3333,17 +3384,33 @@ impl App {
                 ui.label(RichText::new(cat).size(12.5).color(pal().text2));
                 ui.horizontal_wrapped(|ui| {
                     for (_, name, id) in WINGET.iter().filter(|w| w.0 == cat) {
-                        let on = self.winget.contains(id);
+                        let on = self.winget.iter().any(|x| x == id);
                         if chip(ui, name, on) {
                             if on {
                                 self.winget.retain(|x| x != id);
                             } else {
-                                self.winget.push(id);
+                                self.winget.push(id.to_string());
                             }
                         }
                     }
                 });
             }
+            let custom: Vec<String> = self.winget.iter().filter(|x| !WINGET.iter().any(|w| w.2 == x.as_str())).cloned().collect();
+            ui.add_space(6.0);
+            ui.label(RichText::new("Autre application (identifiant winget, ex: Mozilla.Firefox)").size(12.5).color(pal().text2));
+            ui.horizontal_wrapped(|ui| {
+                for id in custom {
+                    if chip(ui, &format!("{id}  ✕"), true) {
+                        self.winget.retain(|x| *x != id);
+                    }
+                }
+                ui.add(egui::TextEdit::singleline(&mut self.winget_id).desired_width(220.0).hint_text("Éditeur.Application"));
+                let id = self.winget_id.trim().to_string();
+                if pill(ui, "Ajouter", Kind::Glass).clicked() && winget_id_ok(&id) && !self.winget.contains(&id) {
+                    self.winget.push(id);
+                    self.winget_id.clear();
+                }
+            });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let n = self.winget.len();
@@ -3717,6 +3784,16 @@ impl App {
             }
         });
         ui.label(muted("Le détail de chaque outil est écrit dans le Journal."));
+        section(ui, "Panneaux de Windows");
+        card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (name, cmd) in PANELS {
+                    if chip(ui, name, false) {
+                        open_panel(cmd);
+                    }
+                }
+            });
+        });
     }
 
     fn page_monitor(&mut self, ui: &mut Ui) {
@@ -4146,6 +4223,21 @@ fn open_path(p: &str) {
     open_url(p);
 }
 
+/// L'identifiant part dans une ligne de commande: lettres, chiffres, point, tiret, plus et soulignement seulement.
+fn winget_id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || ".-_+".contains(c))
+}
+
+fn open_panel(cmd: &str) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("cmd").args(["/C", "start", "", cmd]).creation_flags(0x0800_0000).spawn();
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 fn open_url(url: &str) {
     #[cfg(windows)]
     let _ = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
@@ -4186,4 +4278,16 @@ fn gui() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("optirust", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}
+
+#[cfg(test)]
+mod winget_tests {
+    #[test]
+    fn winget_id_rejects_shell() {
+        assert!(super::winget_id_ok("Notepad++.Notepad++") && super::winget_id_ok("9NKSQGP7F2NH"));
+        for bad in ["", "a b", "a&calc", "x|y", "a\"b", "a;b"] {
+            assert!(!super::winget_id_ok(bad), "{bad}");
+        }
+        assert!(super::WINGET.iter().all(|w| super::winget_id_ok(w.2)));
+    }
 }
