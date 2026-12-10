@@ -1,4 +1,4 @@
-// Catalogue des réglages. risk: 1 = sûr, 2 = avancé (effet de bord possible), 3 = risqué (sécurité ou matériel).
+// Catalogue des réglages. risk: 0 = préférence (jamais dans un profil), 1 = sûr, 2 = avancé (effet de bord possible), 3 = risqué (sécurité ou matériel).
 // Une clé terminée par `\*` s'applique à chaque sous-clé directe (ex: chaque interface réseau).
 // Volontairement absents (mythes ou dangereux): désactiver Defender / Windows Update / UAC,
 // LargeSystemCache, IRQ priority, TcpWindowSize, NonBestEffortLimit, bcdedit useplatformclock.
@@ -30,6 +30,7 @@ pub fn category(id: &str) -> &'static str {
         "TEL" => "Confidentialité",
         "SVC" => "Services",
         "SEC" => "Sécurité",
+        "PREF" => "Préférences Windows",
         _ => "Autres",
     }
 }
@@ -56,6 +57,9 @@ const GFX: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers";
 const GCS: &str = r"HKCU\System\GameConfigStore";
 const DESK: &str = r"HKCU\Control Panel\Desktop";
 const CDM: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
+const EDGE: &str = r"HKLM\SOFTWARE\Policies\Microsoft\Edge";
+const ADV: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+const THEME: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const FS: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem";
 const PLAN_HIGH: &str = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
 pub const PLAN_BALANCED: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
@@ -250,6 +254,12 @@ pub fn all() -> Vec<Tweak> {
                 "powershell -NoProfile -Command \"Get-NetAdapter -Physical | Set-NetAdapterAdvancedProperty -RegistryKeyword '*InterruptModeration','*EEE' -RegistryValue 0 -NoRestart -ErrorAction SilentlyContinue\"",
                 "powershell -NoProfile -Command \"Get-NetAdapter -Physical | Set-NetAdapterAdvancedProperty -RegistryKeyword '*InterruptModeration','*EEE' -RegistryValue 1 -NoRestart -ErrorAction SilentlyContinue\"",
             ),
+        // shortcut: IPv6 garde la valeur 32 (préférer IPv4) seulement; Teredo passe par netsh pour ne pas toucher la même valeur.
+        t("NET-05", "IPv4 préféré à IPv6 (IPv6 reste actif)", 2, vec![
+            r(r"HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters", "DisabledComponents", d(32)),
+        ]),
+        t("NET-06", "Tunnel Teredo désactivé (peut gêner le chat vocal Xbox)", 2, vec![])
+            .cmd("netsh interface teredo set state disabled", "netsh interface teredo set state default"),
         // ---------- Entrées ----------
         t("INP-01", "Souris 1:1 (accélération désactivée)", 1, vec![
             r(r"HKCU\Control Panel\Mouse", "MouseSpeed", s("0")),
@@ -297,6 +307,20 @@ pub fn all() -> Vec<Tweak> {
             r(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Search", "BingSearchEnabled", d(0)),
             r(r"HKCU\Software\Policies\Microsoft\Windows\Explorer", "DisableSearchBoxSuggestions", d(1)),
         ]),
+        t("UI-09", "« Fin de tâche » au clic droit sur la barre des tâches", 1, vec![
+            r(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings", "TaskbarEndTask", d(1)),
+        ])
+        .min_build(22631),
+        t("UI-10", "Centre de notifications et notifications désactivés", 2, vec![
+            r(r"HKCU\Software\Policies\Microsoft\Windows\Explorer", "DisableNotificationCenter", d(1)),
+            r(r"HKCU\Software\Microsoft\Windows\CurrentVersion\PushNotifications", "ToastEnabled", d(0)),
+        ]),
+        t("UI-11", "Explorateur: Accueil et Galerie masqués, ouvre sur Ce PC", 1, vec![
+            r(r"HKCU\Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}", "System.IsPinnedToNameSpaceTree", d(0)),
+            r(r"HKCU\Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}", "System.IsPinnedToNameSpaceTree", d(0)),
+            r(ADV, "LaunchTo", d(1)),
+        ])
+        .min_build(22000),
         // ---------- Télémétrie / pubs ----------
         t("TEL-01", "Télémétrie au minimum", 1, vec![r(r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", d(0))]),
         t("TEL-02", "Identifiant publicitaire désactivé", 1, vec![
@@ -326,6 +350,46 @@ pub fn all() -> Vec<Tweak> {
             r"\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip",
             r"\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector",
         ]),
+        t("TEL-07", "Localisation désactivée (applis et Windows)", 2, vec![
+            r(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location", "Value", s("Deny")),
+            r(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Sensor\Overrides\{BFA794E4-F964-4FDB-90F6-51056BFE4B44}", "SensorPermissionState", d(0)),
+            r(r"HKLM\SYSTEM\Maps", "AutoUpdateEnabled", d(0)),
+        ]),
+        t("TEL-08", "Applis « suggérées » installées d'office et métadonnées d'appareils en ligne désactivées", 1, vec![
+            r(r"HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent", "DisableWindowsConsumerFeatures", d(1)),
+            r(r"HKLM\SOFTWARE\Policies\Microsoft\Windows\Device Metadata", "PreventDeviceMetadataFromNetwork", d(1)),
+        ]),
+        t("TEL-09", "Edge allégé (pubs, achats, récompenses, collecte de données)", 1, [
+            "PersonalizationReportingEnabled", "ShowRecommendationsEnabled", "UserFeedbackAllowed", "AlternateErrorPagesEnabled",
+            "EdgeCollectionsEnabled", "EdgeShoppingAssistantEnabled", "MicrosoftEdgeInsiderPromotionEnabled", "ShowMicrosoftRewards",
+            "WebWidgetAllowed", "DiagnosticData", "EdgeAssetDeliveryServiceEnabled", "WalletDonationEnabled",
+            "DefaultBrowserSettingsCampaignEnabled",
+        ]
+        .iter()
+        .map(|n| r(EDGE, n, d(0)))
+        .chain([
+            r(EDGE, "HideFirstRunExperience", d(1)),
+            r(EDGE, "ConfigureDoNotTrack", d(1)),
+            r(r"HKLM\SOFTWARE\Policies\Microsoft\EdgeUpdate", "CreateDesktopShortcutDefault", d(0)),
+        ])
+        .collect()),
+        t("TEL-10", "Brave allégé (Rewards, Wallet, VPN, IA, News, Tor, statistiques)", 1, [
+            ("BraveRewardsDisabled", 1), ("BraveWalletDisabled", 1), ("BraveVPNDisabled", 1), ("BraveAIChatEnabled", 0),
+            ("BraveStatsPingEnabled", 0), ("BraveNewsDisabled", 1), ("BraveTalkDisabled", 1), ("TorDisabled", 1),
+            ("BraveP3AEnabled", 0), ("UrlKeyedAnonymizedDataCollectionEnabled", 0), ("SafeBrowsingExtendedReportingEnabled", 0),
+            ("MetricsReportingEnabled", 0),
+        ]
+        .iter()
+        .map(|(n, v)| r(r"HKLM\SOFTWARE\Policies\BraveSoftware\Brave", n, d(*v)))
+        .collect()),
+        t("TEL-11", "Logiciels constructeur installés d'office avec les périphériques bloqués (Razer, etc.)", 2, vec![
+            r(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Device Installer", "DisableCoInstallers", d(1)),
+        ]),
+        t("TEL-12", "IA de Windows: Recall et IA du Bloc-notes désactivés", 1, vec![
+            r(r"HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis", d(1)),
+            r(r"HKCU\Software\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis", d(1)),
+            r(r"HKLM\SOFTWARE\Policies\WindowsNotepad", "DisableAIFeatures", d(1)),
+        ]),
         // ---------- Services ----------
         t("SVC-01", "Services de télémétrie désactivés (DiagTrack, dmwappushservice)", 1, vec![
             svc("DiagTrack", 4),
@@ -344,5 +408,50 @@ pub fn all() -> Vec<Tweak> {
             r(r"HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard", "EnableVirtualizationBasedSecurity", d(0)),
             r(r"HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity", "Enabled", d(0)),
         ]),
+        t("TEL-13", "Logiciels constructeur injectés par le BIOS (WPBT) bloqués", 2, vec![
+            r(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager", "DisableWpbtExecution", d(1)),
+        ]),
+        // ---------- Préférences Windows (jamais incluses dans un profil) ----------
+        t("PREF-01", "Mode sombre (Windows et applis)", 0, vec![
+            r(THEME, "AppsUseLightTheme", d(0)),
+            r(THEME, "SystemUsesLightTheme", d(0)),
+        ]),
+        t("PREF-02", "Extensions de fichiers visibles (après redémarrage de l'Explorateur)", 0, vec![r(ADV, "HideFileExt", d(0))]),
+        t("PREF-03", "Fichiers cachés visibles (après redémarrage de l'Explorateur)", 0, vec![r(ADV, "Hidden", d(1))]),
+        t("PREF-04", "Barre des tâches alignée à gauche", 0, vec![r(ADV, "TaskbarAl", d(0))]).min_build(22000),
+        t("PREF-05", "Bouton Recherche masqué dans la barre des tâches", 0, vec![
+            r(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Search", "SearchboxTaskbarMode", d(0)),
+        ]),
+        t("PREF-06", "Bouton Vue des tâches masqué", 0, vec![r(ADV, "ShowTaskViewButton", d(0))]),
+        t("PREF-07", "Section « Recommandé » du menu Démarrer masquée", 0, vec![
+            r(r"HKLM\SOFTWARE\Policies\Microsoft\Windows\Explorer", "HideRecommendedSection", d(1)),
+        ])
+        .min_build(22000),
+        t("PREF-08", "Pourcentage de batterie dans la barre des tâches", 0, vec![r(ADV, "IsBatteryPercentageEnabled", d(1))]).min_build(22000),
+        t("PREF-09", "Verr. Num activé à l'ouverture de session", 0, vec![
+            r(r"HKCU\Control Panel\Keyboard", "InitialKeyboardIndicators", s("2")),
+        ]),
+        t("PREF-10", "Ancrage des fenêtres (Snap) désactivé", 0, vec![r(DESK, "WindowArrangementActive", s("0"))]),
+        t("PREF-11", "Barres de défilement toujours visibles", 0, vec![
+            r(r"HKCU\Control Panel\Accessibility", "DynamicScrollbars", d(0)),
+        ]),
+        t("PREF-12", "Écran de connexion sans flou", 0, vec![
+            r(r"HKLM\SOFTWARE\Policies\Microsoft\Windows\System", "DisableAcrylicBackgroundOnLogon", d(1)),
+        ]),
+        t("PREF-13", "Écran de verrouillage désactivé (directement le mot de passe)", 0, vec![
+            r(r"HKLM\SOFTWARE\Policies\Microsoft\Windows\Personalization", "NoLockScreen", d(1)),
+        ]),
+        t("PREF-14", "Page d'accueil des Paramètres masquée", 0, vec![
+            r(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "SettingsPageVisibility", s("hide:home")),
+        ])
+        .min_build(22000),
+        t("PREF-15", "Écran bleu détaillé (code d'erreur et paramètres)", 0, vec![
+            r(r"HKLM\SYSTEM\CurrentControlSet\Control\CrashControl", "DisplayParameters", d(1)),
+            r(r"HKLM\SYSTEM\CurrentControlSet\Control\CrashControl", "DisableEmoticon", d(1)),
+        ]),
+        t("PREF-16", "Messages détaillés au démarrage et à l'arrêt", 0, vec![
+            r(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "VerboseStatus", d(1)),
+        ]),
+        t("PREF-17", "Chemins de plus de 260 caractères autorisés", 0, vec![r(FS, "LongPathsEnabled", d(1))]),
     ]
 }

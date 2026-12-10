@@ -277,6 +277,7 @@ fn chip(ui: &mut Ui, text: &str, on: bool) -> bool {
 fn risk_badge(ui: &mut Ui, risk: u8) {
     let p = pal();
     let (txt, c) = match risk {
+        0 => ("Préférence", p.accent),
         1 => ("Sûr", p.green),
         2 => ("Avancé", p.orange),
         _ => ("Risqué", p.red),
@@ -468,8 +469,49 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     ("Nettoyer les composants Windows Update", "Supprime les anciennes versions des mises à jour installées (WinSxS). Plusieurs minutes, non réversible.", "Dism /Online /Cleanup-Image /StartComponentCleanup", true),
     ("Rapport de batterie (portable)", "Capacité réelle et usure de la batterie, ouvert dans le navigateur.", "powercfg /batteryreport /output \"%TEMP%\\batterie.html\" && start \"\" \"%TEMP%\\batterie.html\"", false),
     ("Rapport d'énergie", "Analyse de 60 s: ce qui empêche la mise en veille ou vide la batterie.", "powercfg /energy /output \"%TEMP%\\energie.html\" /duration 60 & start \"\" \"%TEMP%\\energie.html\"", false),
+    ("Plan d'alimentation Performances optimales", "Ajoute le plan caché « Performances optimales » de Windows (à choisir ensuite dans les options d'alimentation). Déconseillé sur portable.", "powercfg -duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61", false),
+    ("Nettoyage de disque Windows", "Ouvre l'outil de nettoyage intégré à Windows, toutes les catégories cochées.", "cleanmgr.exe /d C: /VERYLOWDISK", false),
+    (NET_GAME, "Connexion TCP réglée pour le jeu: auto-réglage TCP désactivé, URO activé. Peut baisser les débits de téléchargement.", "netsh int tcp set global autotuninglevel=disabled & netsh int tcp set security profiles=disabled & netsh winsock set autotuning on & netsh int set global uro=enabled", false),
+    (NET_DL, "Remet les réglages TCP par défaut de Windows (auto-réglage normal): débits maximum pour les téléchargements.", "netsh int tcp set global autotuninglevel=normal & netsh int tcp set security profiles=normal & netsh winsock set autotuning on & netsh int set global uro=enabled", false),
     ("Réinitialiser le réseau", "Remet à zéro Winsock et la pile TCP/IP en cas de problème de connexion. Redémarrage nécessaire.", "netsh winsock reset && netsh int ip reset", true),
 ];
+
+/// Applications installables avec winget: (catégorie, nom, identifiant winget).
+const WINGET: &[(&str, &str, &str)] = &[
+    ("Jeux", "Steam", "Valve.Steam"),
+    ("Jeux", "Epic Games", "EpicGames.EpicGamesLauncher"),
+    ("Jeux", "GOG Galaxy", "GOG.Galaxy"),
+    ("Jeux", "EA App", "ElectronicArts.EADesktop"),
+    ("Jeux", "Ubisoft Connect", "Ubisoft.Connect"),
+    ("Jeux", "Battle.net", "Blizzard.BattleNet"),
+    ("Navigateurs", "Firefox", "Mozilla.Firefox"),
+    ("Navigateurs", "Chrome", "Google.Chrome"),
+    ("Navigateurs", "Brave", "Brave.Brave"),
+    ("Navigateurs", "LibreWolf", "LibreWolf.LibreWolf"),
+    ("Communication", "Discord", "Discord.Discord"),
+    ("Communication", "Thunderbird", "Mozilla.Thunderbird"),
+    ("Multimédia", "Spotify", "Spotify.Spotify"),
+    ("Multimédia", "VLC", "VideoLAN.VLC"),
+    ("Multimédia", "OBS Studio", "OBSProject.OBSStudio"),
+    ("Multimédia", "ShareX", "ShareX.ShareX"),
+    ("Matériel", "HWiNFO", "REALiX.HWiNFO"),
+    ("Matériel", "CPU-Z", "CPUID.CPU-Z"),
+    ("Matériel", "GPU-Z", "TechPowerUp.GPU-Z"),
+    ("Matériel", "MSI Afterburner", "Guru3D.Afterburner"),
+    ("Matériel", "CrystalDiskInfo", "CrystalDewWorld.CrystalDiskInfo"),
+    ("Matériel", "DDU (désinstalleur de pilotes)", "Wagnardsoft.DisplayDriverUninstaller"),
+    ("Utilitaires", "7-Zip", "7zip.7zip"),
+    ("Utilitaires", "Everything", "voidtools.Everything"),
+    ("Utilitaires", "PowerToys", "Microsoft.PowerToys"),
+    ("Utilitaires", "WizTree", "AntibodySoftware.WizTree"),
+    ("Utilitaires", "Bitwarden", "Bitwarden.Bitwarden"),
+    ("Utilitaires", "qBittorrent", "qBittorrent.qBittorrent"),
+    ("Utilitaires", "Parsec", "Parsec.Parsec"),
+    ("Utilitaires", "VS Code", "Microsoft.VisualStudioCode"),
+];
+
+const NET_GAME: &str = "Profil réseau Jeu";
+const NET_DL: &str = "Profil réseau Téléchargement (Windows par défaut)";
 
 /// Taille d'un fichier, et chaque copie avec sa case « à supprimer ».
 type DupGroup = (u64, Vec<(PathBuf, bool)>);
@@ -533,6 +575,7 @@ enum Act {
     Startup(usize, bool),
     Uninstall(usize),
     Tool(usize),
+    Winget(bool),
     Task(usize, bool),
     Launch(String, String),
     Analyze(String),
@@ -687,6 +730,7 @@ struct App {
     startup: Option<Vec<apps::StartupItem>>,
     programs: Option<Vec<apps::Program>>,
     apps_loading: bool,
+    winget: Vec<&'static str>,
     prog_filter: String,
     /// Moniteur de la page Moniteur (créé à l'ouverture de la page, arrêté en la quittant).
     mon: Option<(perf::Monitor, Instant)>,
@@ -855,6 +899,7 @@ impl App {
             startup: None,
             programs: None,
             apps_loading: false,
+            winget: vec![],
             prog_filter: String::new(),
             mon: None,
             mon_hist: vec![],
@@ -1337,6 +1382,25 @@ impl App {
                     }
                 }
             }
+            Act::Winget(install) => {
+                let ids = std::mem::take(&mut self.winget);
+                let verb = if install { "install --accept-package-agreements" } else { "uninstall" };
+                self.job(
+                    if install { "Installation d'applications" } else { "Désinstallation d'applications" },
+                    Box::new(move |reg, out, _| {
+                        let fails: Vec<&str> = ids
+                            .iter()
+                            .filter(|id| {
+                                let cmd = format!("winget {verb} --id {id} -e --silent --accept-source-agreements");
+                                let _ = writeln!(out, "{cmd}");
+                                reg.run(&cmd).map_err(|e| writeln!(out, "  échec: {e}")).is_err()
+                            })
+                            .copied()
+                            .collect();
+                        Some(if fails.is_empty() { format!("{} application(s): terminé.", ids.len()) } else { format!("Échec pour: {}. Voir le Journal.", fails.join(", ")) })
+                    }),
+                );
+            }
             Act::Tool(i) => {
                 let (title, _, cmd, _) = TOOLS[i];
                 self.job(
@@ -1602,7 +1666,7 @@ impl App {
 
     fn profile_count(&self, name: &str) -> usize {
         let o = Opts::profile(name).unwrap_or_default();
-        self.rows.iter().filter(|r| r.supported && r.risk <= o.level && !o.exclude.contains(&r.id)).count()
+        self.rows.iter().filter(|r| r.supported && (1..=o.level).contains(&r.risk) && !o.exclude.contains(&r.id)).count()
     }
 
     fn confirm_profile(&self) -> Act {
@@ -1833,7 +1897,7 @@ impl App {
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(cat.to_uppercase()).size(11.5).color(p.text2).extra_letter_spacing(0.7));
-                let off: Vec<String> = rows.iter().filter(|r| r.supported && r.ok < r.n && r.risk < 3).map(|r| r.id.clone()).collect();
+                let off: Vec<String> = rows.iter().filter(|r| r.supported && r.ok < r.n && (1..3).contains(&r.risk)).map(|r| r.id.clone()).collect();
                 if !off.is_empty() {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let l = ui
@@ -3046,6 +3110,26 @@ impl App {
                 },
             );
         });
+        section(ui, "Profil de connexion");
+        card(ui, |ui| {
+            for (i, (title, sub, _, _)) in TOOLS.iter().enumerate().filter(|(_, t)| t.0 == NET_GAME || t.0 == NET_DL) {
+                if title == &NET_DL {
+                    separator(ui);
+                }
+                row(
+                    ui,
+                    title,
+                    |ui| {
+                        ui.label(muted(*sub));
+                    },
+                    |ui| {
+                        if pill(ui, "Appliquer", Kind::Glass).clicked() {
+                            *act = Some(Act::Tool(i));
+                        }
+                    },
+                );
+            }
+        });
         ui.add_space(6.0);
         ui.label(muted("Les réglages réseau (Nagle, carte réseau, NetBIOS…) sont dans Optimisations > Réseau."));
     }
@@ -3237,7 +3321,48 @@ impl App {
                     },
                 );
             }
-        });        self.page_apps_extra(ui, act);
+        });
+
+        section(ui, "Installer des applications");
+        card(ui, |ui| {
+            ui.label(muted("Téléchargées depuis les sources officielles avec winget, l'installateur de Windows. Cochez puis installez."));
+            let mut cats: Vec<&str> = WINGET.iter().map(|w| w.0).collect();
+            cats.dedup();
+            for cat in cats {
+                ui.add_space(6.0);
+                ui.label(RichText::new(cat).size(12.5).color(pal().text2));
+                ui.horizontal_wrapped(|ui| {
+                    for (_, name, id) in WINGET.iter().filter(|w| w.0 == cat) {
+                        let on = self.winget.contains(id);
+                        if chip(ui, name, on) {
+                            if on {
+                                self.winget.retain(|x| x != id);
+                            } else {
+                                self.winget.push(id);
+                            }
+                        }
+                    }
+                });
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let n = self.winget.len();
+                ui.add_enabled_ui(n > 0, |ui| {
+                    if pill(ui, &format!("Installer ({n})"), Kind::Primary).clicked() {
+                        *act = Some(Act::Winget(true));
+                    }
+                    if pill(ui, &format!("Désinstaller ({n})"), Kind::Glass).clicked() {
+                        *act = Some(Act::Confirm(Confirm {
+                            title: format!("Désinstaller {n} application(s) ?"),
+                            body: "Les applications cochées seront désinstallées avec winget.".into(),
+                            danger: true,
+                            then: Box::new(Act::Winget(false)),
+                        }));
+                    }
+                });
+            });
+        });
+        self.page_apps_extra(ui, act);
     }
 
     fn page_apps_extra(&mut self, ui: &mut Ui, act: &mut Option<Act>) {

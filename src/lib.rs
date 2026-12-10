@@ -167,7 +167,7 @@ pub fn selected(reg: &dyn Reg, o: &Opts) -> Vec<Tweak> {
         .into_iter()
         .filter(|t| match &o.only {
             Some(ids) => ids.iter().any(|i| i.eq_ignore_ascii_case(&t.id)),
-            None => t.risk <= o.level && !o.exclude.iter().any(|x| x == &t.id),
+            None => (1..=o.level).contains(&t.risk) && !o.exclude.iter().any(|x| x == &t.id),
         })
         .collect()
 }
@@ -563,7 +563,7 @@ mod tests {
         assert!(selected(&reg, &Opts { level: 1, ..Default::default() }).iter().all(|t| t.risk == 1));
         let ids: Vec<String> = selected(&reg, &Opts::profile("streaming").unwrap()).into_iter().map(|t| t.id).collect();
         assert!(ids.contains(&"NET-01".into()) && !ids.contains(&"CPU-01".into()));
-        assert!(!ids.iter().any(|i| i.starts_with("SEC")));
+        assert!(!ids.iter().any(|i| i.starts_with("SEC") || i.starts_with("PREF")), "ni sécurité ni préférences dans un profil");
         assert!(Opts::profile("x").is_none());
 
         let ids: Vec<String> = catalog(&reg).into_iter().map(|t| t.id).collect();
