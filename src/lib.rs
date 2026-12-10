@@ -9,6 +9,7 @@ macro_rules! say {
 pub mod agent;
 pub mod apps;
 pub mod bench;
+pub mod disk;
 pub mod games;
 pub mod glass;
 pub mod overlay;
@@ -323,6 +324,31 @@ pub fn restore_point(reg: &mut dyn Reg, out: &mut dyn Write) -> bool {
             false
         }
     }
+}
+
+/// Lance un script PowerShell sans fenêtre et lit sa sortie JSON (objet seul ramené en liste).
+/// Les valeurs venant de l'utilisateur passent par `env`, jamais dans le texte du script.
+pub fn powershell_json(script: &str, env: &[(&str, &str)]) -> Option<Vec<Value>> {
+    let mut c = std::process::Command::new("powershell");
+    c.args(["-NoProfile", "-NonInteractive", "-Command", &format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; {script}")]);
+    c.envs(env.iter().copied());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+    let out = c.output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    match serde_json::from_str(text.trim()).ok()? {
+        Value::Array(v) => Some(v),
+        Value::Null => Some(vec![]),
+        v => Some(vec![v]),
+    }
+}
+
+/// Envoie des fichiers à la corbeille (récupérables). Renvoie le nombre réussi.
+pub fn to_recycle_bin(paths: &[PathBuf]) -> usize {
+    let list = paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n");
+    let script = "Add-Type -AssemblyName Microsoft.VisualBasic; $n=0; foreach ($p in $env:OPTIRUST_PATHS -split \"`n\") { \
+        try { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p,'OnlyErrorDialogs','SendToRecycleBin'); $n++ } catch {} }; $n";
+    powershell_json(script, &[("OPTIRUST_PATHS", &list)]).and_then(|v| v.first()?.as_u64()).unwrap_or(0) as usize
 }
 
 /// Date UTC lisible, sans dépendance (algorithme « days from civil » inversé).

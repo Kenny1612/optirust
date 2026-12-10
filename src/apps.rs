@@ -168,8 +168,146 @@ pub fn uninstall(_: &Program) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn driver_age() {
+        let d = super::Driver { device: "x".into(), class: "Son".into(), maker: "Realtek".into(), version: "1".into(), date: "2021-09-30".into() };
+        assert!(d.old("2026-12-10") && !d.old("2022-01-01"));
+        assert_eq!(d.update_url(), "ms-settings:windowsupdate-optionalupdates");
+    }
+
+    #[test]
     fn approved_byte() {
         assert!(super::approved(&[2, 0, 0]) && super::approved(&[6]) && super::approved(&[]));
         assert!(!super::approved(&[3, 0]) && !super::approved(&[7]));
     }
+}
+
+// ---------- Pilotes ----------
+
+#[derive(Clone, Debug)]
+pub struct Driver {
+    pub device: String,
+    pub class: String,
+    pub maker: String,
+    pub version: String,
+    /// AAAA-MM-JJ
+    pub date: String,
+}
+
+impl Driver {
+    /// Pilote de plus de 2 ans: à vérifier chez le fabricant. `today` au format AAAA-MM-JJ.
+    pub fn old(&self, today: &str) -> bool {
+        let year = |d: &str| d.get(..4).and_then(|y| y.parse::<i32>().ok());
+        matches!((year(&self.date), year(today)), (Some(d), Some(t)) if t - d >= 2)
+    }
+
+    /// Page de téléchargement du fabricant, sinon les mises à jour facultatives de Windows.
+    pub fn update_url(&self) -> &'static str {
+        let m = format!("{} {}", self.maker, self.device).to_lowercase();
+        if m.contains("nvidia") {
+            "https://www.nvidia.com/fr-fr/geforce/drivers/"
+        } else if m.contains("amd") || m.contains("radeon") {
+            "https://www.amd.com/fr/support/download/drivers.html"
+        } else if m.contains("intel") {
+            "https://www.intel.fr/content/www/fr/fr/support/detect.html"
+        } else {
+            "ms-settings:windowsupdate-optionalupdates"
+        }
+    }
+}
+
+/// Pilotes des cartes graphiques, réseau, son et Bluetooth.
+pub fn drivers() -> Vec<Driver> {
+    if !cfg!(windows) {
+        let d = |device: &str, class: &str, maker: &str, version: &str, date: &str| Driver {
+            device: device.into(),
+            class: class.into(),
+            maker: maker.into(),
+            version: version.into(),
+            date: date.into(),
+        };
+        return vec![
+            d("NVIDIA GeForce RTX 3060", "Carte graphique", "NVIDIA", "32.0.15.6094", "2024-08-14"),
+            d("Realtek PCIe 2.5GbE Family Controller", "Réseau", "Realtek", "10.50.511.2021", "2021-05-11"),
+            d("Realtek High Definition Audio", "Son", "Realtek", "6.0.9235.1", "2021-09-30"),
+        ];
+    }
+    let script = "Get-CimInstance Win32_PnPSignedDriver | Where-Object { $_.DeviceClass -in 'DISPLAY','NET','MEDIA','BLUETOOTH' -and $_.DeviceName } | \
+        ForEach-Object { [pscustomobject]@{ device=$_.DeviceName; class=$_.DeviceClass; maker=$_.Manufacturer; version=$_.DriverVersion; \
+        date=$(if ($_.DriverDate) { $_.DriverDate.ToString('yyyy-MM-dd') } else { '' }) } } | ConvertTo-Json -Compress";
+    let class = |c: &str| match c {
+        "DISPLAY" => "Carte graphique",
+        "NET" => "Réseau",
+        "MEDIA" => "Son",
+        "BLUETOOTH" => "Bluetooth",
+        _ => "Autre",
+    };
+    let mut v: Vec<Driver> = crate::powershell_json(script, &[])
+        .unwrap_or_default()
+        .iter()
+        .map(|d| {
+            let s = |k: &str| d[k].as_str().unwrap_or_default().trim().to_string();
+            Driver { device: s("device"), class: class(&s("class")).into(), maker: s("maker"), version: s("version"), date: s("date") }
+        })
+        // Pilotes logiciels de Microsoft (adaptateurs virtuels, WAN Miniport…): rien à mettre à jour.
+        .filter(|d| !(d.maker.contains("Microsoft") && d.class == "Réseau"))
+        .collect();
+    v.sort_by(|a, b| (&a.class, &a.device).cmp(&(&b.class, &b.device)));
+    v.dedup_by(|a, b| a.device == b.device && a.version == b.version);
+    v
+}
+
+// ---------- Tâches planifiées ----------
+
+#[derive(Clone, Debug)]
+pub struct Task {
+    pub name: String,
+    pub path: String,
+    pub enabled: bool,
+}
+
+/// Tâches planifiées hors Microsoft (mises à jour de logiciels, lanceurs…), comme Autoruns.
+pub fn tasks() -> Vec<Task> {
+    if !cfg!(windows) {
+        return vec![
+            Task { name: "GoogleUpdateTaskMachineUA".into(), path: r"\".into(), enabled: true },
+            Task { name: "OneDrive Reporting Task".into(), path: r"\".into(), enabled: false },
+        ];
+    }
+    let script = "Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\\Microsoft\\*' -and $_.TaskName -notlike 'optirust*' } | \
+        ForEach-Object { [pscustomobject]@{ name=$_.TaskName; path=$_.TaskPath; enabled=($_.State -ne 'Disabled') } } | ConvertTo-Json -Compress";
+    crate::powershell_json(script, &[])
+        .unwrap_or_default()
+        .iter()
+        .map(|t| Task {
+            name: t["name"].as_str().unwrap_or_default().into(),
+            path: t["path"].as_str().unwrap_or(r"\").into(),
+            enabled: t["enabled"].as_bool().unwrap_or(true),
+        })
+        .collect()
+}
+
+pub fn set_task(t: &Task, on: bool) -> io::Result<()> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let verb = if on { "Enable" } else { "Disable" };
+    let script = format!("{verb}-ScheduledTask -TaskName $env:OPTIRUST_TASK -TaskPath $env:OPTIRUST_TASKPATH -ErrorAction Stop | Out-Null; 1");
+    match crate::powershell_json(&script, &[("OPTIRUST_TASK", &t.name), ("OPTIRUST_TASKPATH", &t.path)]) {
+        Some(v) if v.first().and_then(|x| x.as_u64()) == Some(1) => Ok(()),
+        _ => Err(io::Error::other("refusé (droits administrateur ?)")),
+    }
+}
+
+// ---------- Raccourcis cassés ----------
+
+/// Raccourcis du Bureau et du menu Démarrer dont la cible n'existe plus.
+pub fn broken_shortcuts() -> Vec<std::path::PathBuf> {
+    if !cfg!(windows) {
+        return vec![r"C:\Users\demo\Desktop\Ancien jeu.lnk".into()];
+    }
+    let script = "$sh = New-Object -ComObject WScript.Shell; \
+        $dirs = 'Desktop','CommonDesktopDirectory','StartMenu','CommonStartMenu' | ForEach-Object { [Environment]::GetFolderPath($_) } | Where-Object { $_ }; \
+        @(Get-ChildItem -LiteralPath $dirs -Recurse -Filter *.lnk -ErrorAction SilentlyContinue | Where-Object { \
+        $t = $sh.CreateShortcut($_.FullName).TargetPath; $t -match '^[a-zA-Z]:\\\\' -and -not (Test-Path -LiteralPath $t) } | ForEach-Object { $_.FullName }) | ConvertTo-Json -Compress";
+    crate::powershell_json(script, &[]).unwrap_or_default().iter().filter_map(|v| v.as_str().map(Into::into)).collect()
 }

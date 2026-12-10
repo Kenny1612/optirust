@@ -7,7 +7,7 @@ use eframe::egui::{
     RichText, Sense, Shadow, Shape, Stroke, TextStyle, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 use optirust::{
-    agent, apps, bench, glass,
+    agent, apps, disk, bench, glass,
     overlay::{self, OverlayCfg},
     perf::Sample,
     perf, session, sys, tune, tweaks, *,
@@ -431,6 +431,7 @@ enum Page {
     Network,
     Clean,
     Apps,
+    Disk,
     Tools,
     Monitor,
     Backups,
@@ -448,6 +449,7 @@ const PAGES: &[(Page, &str, &str, &str)] = &[
     (Page::Network, "🌐", "Réseau", "Choisissez le serveur DNS le plus rapide depuis chez vous."),
     (Page::Clean, "🗑", "Nettoyage", "Libérez de l'espace et retirez les applications inutiles."),
     (Page::Apps, "🧩", "Applications", "Programmes lancés au démarrage et programmes installés."),
+    (Page::Disk, "💽", "Disque", "Ce qui prend de la place, fichiers en double et santé des disques."),
     (Page::Tools, "🔧", "Outils", "Mémoire, corbeille, disques, réseau et réparation de Windows en un clic."),
     (Page::Monitor, "📈", "Moniteur", "Processeur, carte graphique, mémoire et températures en direct."),
     (Page::Backups, "⟲", "Sauvegardes", "Toutes les valeurs d'origine, restaurables à tout moment."),
@@ -463,8 +465,14 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
     ("Vider le cache DNS", "Corrige les sites qui ne s'ouvrent plus après un changement de réseau ou de DNS.", "ipconfig /flushdns", false),
     ("Optimiser les disques", "TRIM pour les SSD, défragmentation pour les disques durs. Plusieurs minutes.", "defrag /C /O /H", false),
     ("Réparer les fichiers de Windows", "DISM puis SFC: répare les fichiers système abîmés. 10 à 30 minutes.", "DISM /Online /Cleanup-Image /RestoreHealth && sfc /scannow", true),
+    ("Nettoyer les composants Windows Update", "Supprime les anciennes versions des mises à jour installées (WinSxS). Plusieurs minutes, non réversible.", "Dism /Online /Cleanup-Image /StartComponentCleanup", true),
+    ("Rapport de batterie (portable)", "Capacité réelle et usure de la batterie, ouvert dans le navigateur.", "powercfg /batteryreport /output \"%TEMP%\\batterie.html\" && start \"\" \"%TEMP%\\batterie.html\"", false),
+    ("Rapport d'énergie", "Analyse de 60 s: ce qui empêche la mise en veille ou vide la batterie.", "powercfg /energy /output \"%TEMP%\\energie.html\" /duration 60 & start \"\" \"%TEMP%\\energie.html\"", false),
     ("Réinitialiser le réseau", "Remet à zéro Winsock et la pile TCP/IP en cas de problème de connexion. Redémarrage nécessaire.", "netsh winsock reset && netsh int ip reset", true),
 ];
+
+/// Taille d'un fichier, et chaque copie avec sa case « à supprimer ».
+type DupGroup = (u64, Vec<(PathBuf, bool)>);
 
 const PROFILE_NAMES: [&str; 3] = ["Équilibré", "Compétitif", "Streaming"];
 
@@ -491,6 +499,11 @@ enum Msg {
     Nvidia(Result<bool, String>),
     CleanSched(bool),
     Apps(Vec<apps::StartupItem>, Vec<apps::Program>),
+    Extra(Vec<apps::Driver>, Vec<apps::Task>),
+    Disk(disk::Analysis),
+    Dups(Vec<(u64, Vec<PathBuf>)>),
+    Health(Vec<disk::Health>),
+    Shortcuts(Vec<PathBuf>),
     BenchCpu(f64, f64, f64),
 }
 
@@ -519,6 +532,15 @@ enum Act {
     Startup(usize, bool),
     Uninstall(usize),
     Tool(usize),
+    Task(usize, bool),
+    Launch(String, String),
+    Analyze,
+    FindDups,
+    StopScan,
+    Health,
+    ScanShortcuts,
+    Trash(Vec<PathBuf>),
+    Open(String),
     Export,
     Import(PathBuf),
     Nvidia(bool),
@@ -667,6 +689,16 @@ struct App {
     /// Moniteur de la page Moniteur (créé à l'ouverture de la page, arrêté en la quittant).
     mon: Option<(perf::Monitor, Instant)>,
     mon_hist: Vec<perf::Sample>,
+    drivers: Option<Vec<apps::Driver>>,
+    tasks: Option<Vec<apps::Task>>,
+    disk_root: String,
+    disk_scan: Option<disk::Analysis>,
+    /// Analyse ou recherche de doublons en cours (arrêtable).
+    scanning: Option<Arc<AtomicBool>>,
+    /// Groupes de doublons, avec la case « à supprimer » de chaque fichier.
+    dups: Option<Vec<DupGroup>>,
+    health: Option<Vec<disk::Health>>,
+    shortcuts: Option<Vec<PathBuf>>,
     #[cfg(windows)]
     hwnd: Option<isize>,
     nvidia: Option<Result<bool, String>>,
@@ -817,6 +849,14 @@ impl App {
             prog_filter: String::new(),
             mon: None,
             mon_hist: vec![],
+            drivers: None,
+            tasks: None,
+            disk_root: std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_else(|_| "C:\\".into()),
+            disk_scan: None,
+            scanning: None,
+            dups: None,
+            health: None,
+            shortcuts: None,
             nvidia: None,
             onboard: None,
             onboarded: prefs["onboarded"].as_bool().unwrap_or(false),
@@ -861,6 +901,15 @@ impl App {
             ctx.request_repaint();
         });
         app
+    }
+
+    /// Calcul en arrière-plan dont le résultat revient par un message.
+    fn bg(&self, f: impl FnOnce() -> Msg + Send + 'static) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+            ctx.request_repaint();
+        });
     }
 
     fn save_prefs(&self) {
@@ -1250,6 +1299,8 @@ impl App {
                 std::thread::spawn(move || {
                     let _ = tx.send(Msg::Apps(apps::startup(), apps::programs()));
                     ctx.request_repaint();
+                    let _ = tx.send(Msg::Extra(apps::drivers(), apps::tasks()));
+                    ctx.request_repaint();
                 });
             }
             Act::Startup(i, on) => {
@@ -1300,6 +1351,76 @@ impl App {
                     }),
                 );
             }
+            Act::Task(i, on) => {
+                let err = self.tasks.as_mut().and_then(|v| v.get_mut(i)).and_then(|t| match apps::set_task(t, on) {
+                    Ok(()) => {
+                        t.enabled = on;
+                        None
+                    }
+                    Err(e) => Some(format!("{}: {e}", t.name)),
+                });
+                if let Some(e) = err {
+                    self.notify(e);
+                }
+            }
+            Act::Launch(name, exe) => {
+                let _ = tune::purge_standby(); // mémoire « en attente » vidée avant le chargement du jeu
+                let path = PathBuf::from(&exe);
+                let dir = path.parent().map(PathBuf::from).unwrap_or_default();
+                match std::process::Command::new(&path).current_dir(dir).spawn() {
+                    Ok(c) => {
+                        let boosted = self.ocfg.boost && tune::boost(c.id());
+                        self.notify(format!("{name} lancé{}.", if boosted { " avec priorité haute" } else { "" }));
+                    }
+                    Err(e) => self.notify(format!("{name}: {e}")),
+                }
+            }
+            Act::Analyze => {
+                let (root, stop) = (PathBuf::from(self.disk_root.trim().trim_matches('"')), Arc::new(AtomicBool::new(false)));
+                self.scanning = Some(stop.clone());
+                self.bg(move || Msg::Disk(disk::analyze(&root, &stop)));
+            }
+            Act::FindDups => {
+                let stop = Arc::new(AtomicBool::new(false));
+                self.scanning = Some(stop.clone());
+                let home = PathBuf::from(std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default());
+                let roots: Vec<PathBuf> = ["Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music"].iter().map(|d| home.join(d)).collect();
+                self.bg(move || Msg::Dups(disk::duplicates(&roots, 1 << 20, &stop)));
+            }
+            Act::StopScan => {
+                if let Some(s) = &self.scanning {
+                    s.store(true, Ordering::Relaxed);
+                }
+            }
+            Act::Health => {
+                self.health = Some(vec![]);
+                self.bg(|| Msg::Health(disk::health()));
+            }
+            Act::ScanShortcuts => {
+                self.shortcuts = Some(vec![]);
+                self.bg(|| Msg::Shortcuts(apps::broken_shortcuts()));
+            }
+            Act::Trash(paths) => {
+                let trashed: Vec<PathBuf> = paths.clone();
+                if let Some(groups) = &mut self.dups {
+                    for (_, files) in groups.iter_mut() {
+                        files.retain(|(p, _)| !trashed.contains(p));
+                    }
+                    groups.retain(|(_, f)| f.len() > 1);
+                }
+                if let Some(v) = &mut self.shortcuts {
+                    v.retain(|p| !trashed.contains(p));
+                }
+                self.job(
+                    "Mise à la corbeille",
+                    Box::new(move |_, out, _| {
+                        let n = to_recycle_bin(&paths);
+                        let _ = writeln!(out, "Corbeille: {n}/{} fichier(s)", paths.len());
+                        Some(format!("{n} fichier(s) mis à la corbeille (récupérables depuis la corbeille)."))
+                    }),
+                );
+            }
+            Act::Open(target) => open_path(&target),
             Act::BenchImage => {
                 let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
                 let rect = self.bench_rect * self.ctx.pixels_per_point();
@@ -1420,8 +1541,19 @@ impl App {
                 }
                 Msg::CleanSched(on) => self.clean_sched = Some(on),
                 Msg::Apps(st, pr) => {
-                    (self.startup, self.programs, self.apps_loading) = (Some(st), Some(pr), false);
+                    (self.startup, self.programs) = (Some(st), Some(pr));
                 }
+                Msg::Extra(d, t) => {
+                    (self.drivers, self.tasks, self.apps_loading) = (Some(d), Some(t), false);
+                }
+                Msg::Disk(a) => (self.disk_scan, self.scanning) = (Some(a), None),
+                Msg::Dups(g) => {
+                    // Par groupe: on garde le premier fichier, les copies sont cochées.
+                    self.dups = Some(g.into_iter().map(|(s, v)| (s, v.into_iter().enumerate().map(|(i, p)| (p, i > 0)).collect())).collect());
+                    self.scanning = None;
+                }
+                Msg::Health(h) => self.health = Some(h),
+                Msg::Shortcuts(v) => self.shortcuts = Some(v),
                 Msg::Nvidia(r) => self.nvidia = Some(r),
                 Msg::BenchCpu(a, p, c) => {
                     if let Some(b) = &mut self.bench {
@@ -1797,6 +1929,9 @@ impl App {
                         |ui| {
                             if toggle(ui, on).clicked() {
                                 *act = Some(if on { Act::Restore(vec![id]) } else { Act::Game(exe.clone()) });
+                            }
+                            if pill(ui, "▶ Jouer", Kind::Primary).on_hover_text("Libère la mémoire, lance le jeu et lui donne la priorité haute").clicked() {
+                                *act = Some(Act::Launch(name.clone(), exe.clone()));
                             }
                         },
                     );
@@ -2910,6 +3045,35 @@ impl App {
                 }
             });
         });
+        section(ui, "Raccourcis cassés");
+        card(ui, |ui| {
+            row(
+                ui,
+                "Bureau et menu Démarrer",
+                |ui| {
+                    ui.label(muted("Raccourcis vers des programmes qui n'existent plus."));
+                },
+                |ui| {
+                    if pill(ui, "Rechercher", Kind::Glass).clicked() {
+                        *act = Some(Act::ScanShortcuts);
+                    }
+                },
+            );
+            if let Some(v) = &self.shortcuts {
+                if v.is_empty() {
+                    ui.label(muted("Aucun raccourci cassé (ou recherche en cours)."));
+                } else {
+                    for path in v {
+                        separator(ui);
+                        ui.label(muted(path.display().to_string()));
+                    }
+                    ui.add_space(4.0);
+                    if pill(ui, &format!("Mettre {} raccourci(s) à la corbeille", v.len()), Kind::Danger).clicked() {
+                        *act = Some(Act::Trash(v.clone()));
+                    }
+                }
+            }
+        });
         section(ui, "Applications préinstallées");
         card(ui, |ui| {
             ui.label(muted("Suppression pour votre compte uniquement. Réinstallables depuis le Microsoft Store."));
@@ -3009,6 +3173,212 @@ impl App {
                                 then: Box::new(Act::Uninstall(i)),
                             }));
                         }
+                    },
+                );
+            }
+        });        self.page_apps_extra(ui, act);
+    }
+
+    fn page_apps_extra(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        let p = pal();
+        section(ui, "Pilotes");
+        card(ui, |ui| {
+            ui.label(muted("Carte graphique, réseau, son et Bluetooth. Plus de 2 ans: vérifiez s'il existe une version plus récente chez le fabricant."));
+            let today = now_utc();
+            let list = self.drivers.as_deref().unwrap_or_default();
+            if list.is_empty() {
+                ui.label(muted(if self.apps_loading { "Lecture des pilotes…" } else { "Aucun pilote trouvé." }));
+            }
+            for d in list {
+                separator(ui);
+                let old = d.old(&today);
+                row(
+                    ui,
+                    &d.device,
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(muted(format!("{} · {} · version {} du {}", d.class, d.maker, d.version, d.date)));
+                            if old {
+                                ui.label(RichText::new("ancien").size(12.0).color(p.orange));
+                            }
+                        });
+                    },
+                    |ui| {
+                        if pill(ui, "Mettre à jour", if old { Kind::Primary } else { Kind::Glass }).clicked() {
+                            *act = Some(Act::Open(d.update_url().into()));
+                        }
+                    },
+                );
+            }
+        });
+
+        section(ui, "Tâches planifiées");
+        card(ui, |ui| {
+            ui.label(muted("Tâches ajoutées par vos logiciels (mises à jour, lanceurs…). Celles de Windows ne sont pas montrées. Réactivables à tout moment."));
+            for (i, t) in self.tasks.as_deref().unwrap_or_default().iter().enumerate() {
+                separator(ui);
+                row(
+                    ui,
+                    &t.name,
+                    |ui| {
+                        ui.label(muted(format!("Dossier {}", t.path)));
+                    },
+                    |ui| {
+                        if toggle(ui, t.enabled).clicked() {
+                            *act = Some(Act::Task(i, !t.enabled));
+                        }
+                    },
+                );
+            }
+        });
+    }
+
+    fn page_disk(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        let p = pal();
+        let scanning = self.scanning.is_some();
+        let size = |b: u64| if b >= 1 << 30 { format!("{:.1} Go", b as f64 / (1u64 << 30) as f64) } else { format!("{:.0} Mo", b as f64 / (1u64 << 20) as f64) };
+        section(ui, "Ce qui prend de la place");
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.disk_root).desired_width(ui.available_width() - 250.0).margin(vec2(12.0, 8.0)));
+                if scanning {
+                    if pill(ui, "Arrêter", Kind::Glass).clicked() {
+                        *act = Some(Act::StopScan);
+                    }
+                    ui.spinner();
+                } else {
+                    for (label, root) in [("C:", "C:\\".to_string())] {
+                        if pill(ui, label, Kind::Glass).on_hover_text("Tout le disque C:").clicked() {
+                            self.disk_root = root;
+                            *act = Some(Act::Analyze);
+                        }
+                    }
+                    if pill(ui, "Analyser", Kind::Primary).clicked() {
+                        *act = Some(Act::Analyze);
+                    }
+                }
+            });
+            let Some(a) = &self.disk_scan else {
+                ui.label(muted("Dossier personnel par défaut. Rien n'est supprimé: ouvrez un dossier pour faire le tri vous-même."));
+                return;
+            };
+            ui.add_space(6.0);
+            ui.label(bold(format!("{} au total", size(a.total)), 15.0));
+            for e in a.children.iter().take(15) {
+                separator(ui);
+                ui.horizontal(|ui| {
+                    let name = e.path.file_name().map_or(e.path.display().to_string(), |n| n.to_string_lossy().into_owned());
+                    fixed(ui, 260.0, RichText::new(name).size(13.5));
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 190.0, 10.0), Sense::hover());
+                    ui.painter().rect_filled(r, 5.0, p.track);
+                    let frac = if a.total > 0 { e.size as f32 / a.total as f32 } else { 0.0 };
+                    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * frac, r.height())), 5.0, p.accent);
+                    fixed(ui, 80.0, RichText::new(size(e.size)).size(13.0));
+                    if pill(ui, "Ouvrir", Kind::Glass).clicked() {
+                        *act = Some(Act::Open(e.path.display().to_string()));
+                    }
+                });
+            }
+            if !a.files.is_empty() {
+                ui.add_space(8.0);
+                ui.label(bold("Plus gros fichiers", 14.5));
+                for e in a.files.iter().take(15) {
+                    separator(ui);
+                    row(
+                        ui,
+                        &e.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                        |ui| {
+                            ui.label(muted(format!("{} · {}", size(e.size), e.path.parent().map(|d| d.display().to_string()).unwrap_or_default())));
+                        },
+                        |ui| {
+                            if pill(ui, "Afficher", Kind::Glass).clicked() {
+                                *act = Some(Act::Open(e.path.display().to_string()));
+                            }
+                        },
+                    );
+                }
+            }
+        });
+
+        section(ui, "Fichiers en double");
+        card(ui, |ui| {
+            row(
+                ui,
+                "Bureau, Documents, Téléchargements, Images, Vidéos, Musique",
+                |ui| {
+                    ui.label(muted("Fichiers de plus de 1 Mo au contenu identique. Le premier de chaque groupe est gardé, les copies cochées vont à la corbeille."));
+                },
+                |ui| {
+                    if !scanning && pill(ui, "Rechercher", Kind::Primary).clicked() {
+                        *act = Some(Act::FindDups);
+                    }
+                },
+            );
+            let Some(groups) = &mut self.dups else { return };
+            if groups.is_empty() {
+                ui.label(RichText::new("✔ Aucun doublon.").color(p.green));
+                return;
+            }
+            let picked: Vec<PathBuf> = groups.iter().flat_map(|(_, f)| f.iter().filter(|x| x.1).map(|x| x.0.clone())).collect();
+            let waste: u64 = groups.iter().map(|(s, f)| s * f.iter().filter(|x| x.1).count() as u64).sum();
+            for (sz, files) in groups.iter_mut().take(40) {
+                separator(ui);
+                ui.label(bold(format!("{} × {}", files.len(), size(*sz)), 13.5));
+                for (path, on) in files.iter_mut() {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(on, "");
+                        ui.label(muted(path.display().to_string()));
+                    });
+                }
+            }
+            separator(ui);
+            ui.add_space(4.0);
+            let n = picked.len();
+            if ui.add_enabled_ui(n > 0, |ui| pill(ui, &format!("Mettre {n} fichier(s) à la corbeille ({})", size(waste)), Kind::Danger)).inner.clicked() {
+                *act = Some(Act::Confirm(Confirm {
+                    title: format!("Mettre {n} fichier(s) à la corbeille ?"),
+                    body: "Ils restent récupérables depuis la corbeille tant qu'elle n'est pas vidée.".into(),
+                    danger: true,
+                    then: Box::new(Act::Trash(picked)),
+                }));
+            }
+        });
+
+        section(ui, "Santé des disques");
+        card(ui, |ui| {
+            let Some(list) = &self.health else {
+                row(ui, "État SMART", |ui| {
+                    ui.label(muted("Santé, température, usure (SSD) et heures de fonctionnement."));
+                }, |ui| {
+                    if pill(ui, "Vérifier", Kind::Primary).clicked() {
+                        *act = Some(Act::Health);
+                    }
+                });
+                return;
+            };
+            if list.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(muted("Lecture…"));
+                });
+            }
+            for (i, d) in list.iter().enumerate() {
+                if i > 0 {
+                    separator(ui);
+                }
+                let ok = d.status.eq_ignore_ascii_case("healthy");
+                row(
+                    ui,
+                    &format!("{} · {} Go", d.name, d.size_gb),
+                    |ui| {
+                        let mut parts = vec![d.media.clone()];
+                        parts.extend(d.temp.map(|t| format!("{t} °C")));
+                        parts.extend(d.wear.map(|w| format!("usure {w} %")));
+                        parts.extend(d.hours.map(|h| format!("{h} h de fonctionnement")));
+                        ui.label(muted(parts.into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")));
+                    },
+                    |ui| {
+                        ui.label(RichText::new(if ok { "✔ Bon état" } else { "⚠ À surveiller" }).color(if ok { p.green } else { p.orange }));
                     },
                 );
             }
@@ -3221,10 +3591,11 @@ impl eframe::App for App {
                             ui.label(muted("Optimiseur Windows"));
                         });
                     });
-                    ui.add_space(18.0);
-                    for (n, (pg, icon, label, _)) in PAGES.iter().enumerate() {
+                    ui.add_space(10.0);
+                    let nav_h = ui.available_height() - 80.0;
+                    egui::ScrollArea::vertical().max_height(nav_h).show(ui, |ui| for (n, (pg, icon, label, _)) in PAGES.iter().enumerate() {
                         let selected = self.page == *pg;
-                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 33.0), Sense::click());
                         if selected {
                             paint_glass(ui, r, 18.0, p.glass_hi, p.hl);
                         } else if resp.hovered() {
@@ -3240,7 +3611,7 @@ impl eframe::App for App {
                         if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("Ctrl+{}", (n + 1) % 10)).clicked() {
                             self.page = *pg;
                         }
-                    }
+                    });
                     ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                         ui.label(muted(format!("v{}{}", env!("CARGO_PKG_VERSION"), if cfg!(windows) { "" } else { " · démo" })));
                         let mut theme = DARK.load(Ordering::Relaxed) as usize;
@@ -3285,6 +3656,7 @@ impl eframe::App for App {
                     Page::Sessions => self.page_sessions(ui, &mut act),
                     Page::Updates => self.page_updates(ui, &mut act),
                     Page::Apps => self.page_apps(ui, &mut act),
+                    Page::Disk => self.page_disk(ui, &mut act),
                     Page::Tools => self.page_tools(ui, &mut act),
                     Page::Monitor => self.page_monitor(ui),
                     Page::Settings => self.page_settings(ui, &mut act),
@@ -3407,6 +3779,19 @@ fn save_png(img: &egui::ColorImage, rect: egui::Rect, path: &std::path::Path) ->
     let mut enc = png::Encoder::new(file, (x1 - x0) as u32, (y1 - y0) as u32);
     enc.set_color(png::ColorType::Rgba);
     enc.write_header().and_then(|mut w| w.write_image_data(&data)).map_err(|e| e.to_string())
+}
+
+/// Ouvre un dossier, ou l'Explorateur sur un fichier sélectionné.
+fn open_path(p: &str) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut c = std::process::Command::new("explorer");
+        if std::path::Path::new(p).is_file() { c.raw_arg(format!("/select,\"{p}\"")) } else { c.raw_arg(format!("\"{p}\"")) };
+        let _ = c.spawn();
+    }
+    #[cfg(not(windows))]
+    open_url(p);
 }
 
 fn open_url(url: &str) {

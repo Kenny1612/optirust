@@ -180,16 +180,34 @@ pub fn clean_dirs(var: impl Fn(&str) -> Option<String>, extended: bool) -> Vec<(
                 v.push((l.join(browser).join(r"User Data\Default").join(sub), None));
             }
         }
+        // Firefox: un cache par profil.
+        if let Ok(rd) = std::fs::read_dir(l.join(r"Mozilla\Firefox\Profiles")) {
+            v.extend(rd.flatten().map(|e| (e.path().join("cache2"), None)));
+        }
+        for sub in [r"Steam\htmlcache", r"Microsoft\Windows\INetCache\IE"] {
+            v.push((l.join(sub), None));
+        }
+    }
+    if let Some(a) = base("APPDATA") {
+        for sub in [r"discord\Cache\Cache_Data", r"discord\Code Cache", r"discord\GPUCache"] {
+            v.push((a.join(sub), None));
+        }
     }
     if extended {
         if let Some(r) = &root {
             v.push((r.join(r"SoftwareDistribution\Download"), None));
             v.push((r.join("Minidump"), None));
             v.push((r.join("LiveKernelReports"), None));
+            v.push((r.join(r"Logs\CBS"), None));
+            v.push((r.join(r"ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache"), None));
         }
         if let Some(l) = &local {
             v.push((l.join(r"Microsoft\Windows\Explorer"), Some("thumbcache_")));
             v.push((l.join("CrashDumps"), None));
+        }
+        if let Some(pd) = base("ProgramData") {
+            v.push((pd.join(r"Microsoft\Windows\WER\ReportArchive"), None));
+            v.push((pd.join(r"Microsoft\Windows\WER\ReportQueue"), None));
         }
     }
     v
