@@ -1,6 +1,6 @@
 # Tests et compilation sur un vrai Windows; publie les exe en artefact,
-# et en release GitHub quand on pousse un tag (ex: git tag v0.2.0 && git push --tags).
-# La version du tag doit correspondre à `version` dans Cargo.toml (mises à jour automatiques).
+# et en release GitHub quand la version de Cargo.toml change sur main (ou sur un tag v*).
+# Version « 0.3.0-beta » = pré-version (canal bêta des mises à jour).
 name: build
 on:
   push:
@@ -71,10 +71,20 @@ jobs:
             target/release/optirust.exe
             target/release/optirust-gui.exe
             target/release/optirust-setup.exe
-      - if: startsWith(github.ref, 'refs/tags/')
+      # Publication: chaque push sur main dont la version (Cargo.toml) n'a pas encore de release.
+      - name: Version à publier
+        id: v
+        if: github.ref == 'refs/heads/main'
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          git fetch --tags --quiet
+          if (-not (git tag -l "v$v")) { "tag=v$v" >> $env:GITHUB_OUTPUT }
+      - if: startsWith(github.ref, 'refs/tags/') || steps.v.outputs.tag != ''
         uses: softprops/action-gh-release@v2
         with:
-          prerelease: ${{ contains(github.ref, '-beta') }} # tag v0.3.0-beta = canal bêta
+          tag_name: ${{ steps.v.outputs.tag || github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ contains(steps.v.outputs.tag || github.ref_name, '-beta') }} # version 0.3.0-beta = canal bêta
           generate_release_notes: true
           files: |
             target/release/optirust.exe

@@ -2359,7 +2359,7 @@ impl App {
                 },
             );
         });
-        ui.label(muted("Publier une version: montez `version` dans Cargo.toml, puis poussez un tag (git tag v0.2.0 && git push --tags). Tag « -beta » + case « pre-release » sur GitHub = canal bêta."));
+        ui.label(muted("Publier: montez `version` dans Cargo.toml et envoyez sur main, GitHub publie seul. Version « 0.3.0-beta » = canal bêta."));
     }
 
     fn page_overlay(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
