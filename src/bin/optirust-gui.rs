@@ -467,8 +467,8 @@ fn row(ui: &mut Ui, title: &str, sub: impl FnOnce(&mut Ui), right: impl FnOnce(&
 
 fn section(ui: &mut Ui, title: &str) {
     ui.add_space(16.0);
-    ui.label(RichText::new(title.to_uppercase()).size(11.5).color(pal().text2).extra_letter_spacing(0.7));
-    ui.add_space(2.0);
+    ui.label(bold(title, 15.0));
+    ui.add_space(4.0);
 }
 
 /// Tuile d'action rapide.
@@ -2274,7 +2274,7 @@ impl App {
             shown += rows.len();
             ui.add_space(14.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(cat.to_uppercase()).size(11.5).color(p.text2).extra_letter_spacing(0.7));
+                ui.label(bold(cat, 15.0));
                 let off: Vec<String> = rows.iter().filter(|r| r.supported && r.ok < r.n && (1..3).contains(&r.risk)).map(|r| r.id.clone()).collect();
                 if !off.is_empty() {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2542,17 +2542,27 @@ impl App {
         let count = self.profile_count(tweaks::PROFILES[profile].0);
         let Some(ob) = &mut self.onboard else { return };
         let mut finish: Option<bool> = None;
-        let modal = egui::Modal::new(Id::unique("onboard")).backdrop_color(Color32::from_black_alpha(90)).frame(Frame::new().fill(pal().bg).corner_radius(26.0)).show(ctx, |ui| {
-            card_with(ui, 26.0, 26, |ui| {
-                ui.set_width(470.0);
-                ui.label(muted(format!("Étape {} sur 4", ob.step + 1)));
+        let modal = egui::Modal::new(Id::unique("onboard")).backdrop_color(Color32::from_black_alpha(110)).frame(Frame::new().fill(pal().card).corner_radius(22.0)).show(ctx, |ui| {
+            ui.set_width(520.0);
+            glass_card(ui, 22.0, 30, |ui| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                    ui.painter().rect_filled(r, 11.0, pal().accent);
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, "⚡", FontId::proportional(20.0), Color32::WHITE);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.label(bold("Bienvenue dans optirust", 17.0));
+                        ui.label(muted(format!("Étape {} sur 4", ob.step + 1)));
+                    });
+                });
+                ui.add_space(12.0);
                 let (title, items, sel): (&str, &[&str], Option<&mut usize>) = match ob.step {
                     0 => ("Vous jouez surtout…", &["En compétition", "En streaming", "Un peu de tout"], Some(&mut ob.usage)),
                     1 => ("Votre PC est…", &["Fixe", "Portable"], Some(&mut ob.laptop)),
                     2 => ("Afficher les performances en jeu ?", &["Oui, l'overlay", "Non"], Some(&mut ob.overlay)),
                     _ => ("C'est prêt", &[], None),
                 };
-                ui.label(bold(title, 22.0));
+                ui.label(bold(title, 19.0));
                 ui.add_space(10.0);
                 if let Some(sel) = sel {
                     segmented(ui, "onboard_seg", sel, items, 148.0);
@@ -2568,6 +2578,7 @@ impl App {
                         }
                     }
                     ui.label(muted("Chaque réglage est sauvegardé et annulable."));
+                    ui.label(muted("Defender, Windows Update et le contrôle de compte ne sont jamais touchés."));
                 }
                 ui.add_space(16.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3406,16 +3417,17 @@ impl App {
 
             ui.add_space(16.0);
             ui.vertical(|ui| {
-                ui.label(RichText::new("APERÇU").size(11.5).color(p.text2).extra_letter_spacing(0.7));
+                ui.label(bold("Aperçu", 15.0));
                 let w = ui.available_width();
                 let (screen, _) = ui.allocate_exact_size(vec2(w, w * 9.0 / 16.0), Sense::hover());
                 // Scène de jeu factice derrière l'overlay.
-                ui.painter().rect_filled(screen, 18.0, Color32::from_rgb(0x1A, 0x22, 0x33));
+                ui.painter().rect_filled(screen, 14.0, Color32::from_rgb(0x1A, 0x22, 0x33));
                 let clip = ui.painter().with_clip_rect(screen.shrink(2.0));
                 clip.add(glass::blob(screen.left_bottom() + vec2(w * 0.2, -10.0), w * 0.55, Color32::from_rgba_unmultiplied(255, 120, 40, 120)));
                 clip.add(glass::blob(screen.right_top() + vec2(-w * 0.25, 20.0), w * 0.5, Color32::from_rgba_unmultiplied(40, 120, 255, 130)));
                 clip.add(glass::blob(screen.center(), w * 0.3, Color32::from_rgba_unmultiplied(120, 220, 160, 60)));
-                ui.painter().rect_stroke(screen, 18.0, Stroke::new(1.0, p.rim), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(screen, 14.0, Stroke::new(1.0, p.rim), egui::StrokeKind::Inside);
+                ui.painter().text(screen.right_bottom() + vec2(-14.0, -12.0), Align2::RIGHT_BOTTOM, "Aperçu en direct", FontId::proportional(12.0), Color32::from_white_alpha(200));
                 // Aperçu à l'échelle d'un écran 1920 px de large (agrandi pour rester lisible).
                 let k = (w / 1920.0 * 2.2).clamp(0.45, 1.0);
                 let mut cfg = preview.clone();
