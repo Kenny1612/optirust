@@ -26,6 +26,10 @@ use std::{
 // ---------- Palette (clair / sombre) ----------
 
 static DARK: AtomicBool = AtomicBool::new(false);
+/// Thème choisi: 0 = celui de Windows, 1 = clair, 2 = sombre.
+static THEME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// « Effets de transparence » coupés dans Windows: le verre devient opaque.
+static OPAQUE: AtomicBool = AtomicBool::new(false);
 /// Flou natif de Windows 11 derrière la fenêtre (fond de l'interface rendu translucide).
 static BLUR: AtomicBool = AtomicBool::new(false);
 
@@ -39,6 +43,8 @@ struct Pal {
     rim_top: Color32,
     sep: Color32,
     track: Color32,
+    fill: Color32,
+    card: Color32,
     shadow: u8,
     hl: u8,
     accent: Color32,
@@ -49,6 +55,16 @@ struct Pal {
 }
 
 fn pal() -> Pal {
+    let mut p = pal_base();
+    if OPAQUE.load(Ordering::Relaxed) {
+        let o = if DARK.load(Ordering::Relaxed) { Color32::from_rgb(0x2C, 0x2C, 0x2E) } else { Color32::from_rgb(0xF7, 0xF7, 0xFA) };
+        (p.glass, p.glass_hi) = (o, o);
+    }
+    p
+}
+
+/// Couleurs (contrastes vérifiés: accent clair #0066CC sur blanc 5,6:1, texte secondaire #5E5E63 6,3:1).
+fn pal_base() -> Pal {
     let c = Color32::from_rgba_unmultiplied;
     if DARK.load(Ordering::Relaxed) {
         Pal {
@@ -60,7 +76,9 @@ fn pal() -> Pal {
             rim: c(255, 255, 255, 30),
             rim_top: c(255, 255, 255, 70),
             sep: c(255, 255, 255, 20),
-            track: c(120, 120, 128, 90),
+            track: Color32::from_rgb(0x39, 0x39, 0x3D),
+            fill: c(118, 118, 128, 61),
+            card: Color32::from_rgb(0x1C, 0x1C, 0x1E),
             shadow: 80,
             hl: 26,
             accent: Color32::from_rgb(0x0A, 0x84, 0xFF),
@@ -71,22 +89,24 @@ fn pal() -> Pal {
         }
     } else {
         Pal {
-            bg: Color32::from_rgb(0xEC, 0xEF, 0xF6),
+            bg: Color32::from_rgb(0xF2, 0xF2, 0xF7),
             text: Color32::from_rgb(0x1D, 0x1D, 0x1F),
-            text2: Color32::from_rgb(0x6E, 0x6E, 0x73),
+            text2: Color32::from_rgb(0x5E, 0x5E, 0x63),
             glass: c(255, 255, 255, 150),
             glass_hi: c(255, 255, 255, 215),
             rim: c(255, 255, 255, 190),
             rim_top: Color32::WHITE,
-            sep: c(0, 0, 0, 16),
-            track: c(120, 120, 128, 45),
+            sep: Color32::from_rgb(0xE5, 0xE5, 0xEA),
+            track: Color32::from_rgb(0xC7, 0xC7, 0xCC),
+            fill: c(118, 118, 128, 31),
+            card: Color32::WHITE,
             shadow: 20,
             hl: 120,
-            accent: Color32::from_rgb(0x00, 0x7A, 0xFF),
-            green: Color32::from_rgb(0x34, 0xC7, 0x59),
+            accent: Color32::from_rgb(0x00, 0x66, 0xCC),
+            green: Color32::from_rgb(0x24, 0x8A, 0x3D),
             orange: Color32::from_rgb(0xFF, 0x95, 0x00),
             red: Color32::from_rgb(0xFF, 0x3B, 0x30),
-            blobs: [c(0, 122, 255, 105), c(175, 82, 222, 85), c(90, 200, 250, 95), c(255, 55, 95, 55)],
+            blobs: [c(0, 102, 204, 80), c(175, 82, 222, 55), c(90, 200, 250, 60), c(255, 55, 95, 30)],
         }
     }
 }
@@ -172,7 +192,23 @@ fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     card_with(ui, 22.0, 18, add)
 }
 
+/// Carte de contenu: opaque (le verre est réservé à la barre latérale, la barre du haut et les fenêtres).
 fn card_with<R>(ui: &mut Ui, r: f32, margin: i8, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let p = pal();
+    Frame::new()
+        .fill(p.card)
+        .corner_radius(r.min(16.0))
+        .inner_margin(Margin::same(margin))
+        .shadow(Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_black_alpha(p.shadow / 2 + 4) })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner
+}
+
+/// Panneau de verre flottant (barre latérale, barre du haut, fenêtres de confirmation).
+fn glass_card<R>(ui: &mut Ui, r: f32, margin: i8, add: impl FnOnce(&mut Ui) -> R) -> R {
     let p = pal();
     let resp = Frame::new()
         .fill(p.glass)
@@ -192,6 +228,13 @@ fn card_with<R>(ui: &mut Ui, r: f32, margin: i8, add: impl FnOnce(&mut Ui) -> R)
     resp.inner.1
 }
 
+/// Contour visible quand on navigue au clavier (Tab).
+fn focus_ring(ui: &Ui, resp: &Response, rect: Rect, r: f32) {
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect.expand(2.0), r + 2.0, Stroke::new(2.0, pal().accent.gamma_multiply(0.7)), egui::StrokeKind::Outside);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Primary,
@@ -204,7 +247,7 @@ fn pill(ui: &mut Ui, text: &str, kind: Kind) -> Response {
     let p = pal();
     let enabled = ui.is_enabled();
     let txt_color = match kind {
-        Kind::Glass => p.accent,
+        Kind::Glass => p.text,
         _ => Color32::WHITE,
     };
     let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(14.0), txt_color);
@@ -214,18 +257,18 @@ fn pill(ui: &mut Ui, text: &str, kind: Kind) -> Response {
         let mut fill = match kind {
             Kind::Primary => p.accent,
             Kind::Danger => p.red,
-            Kind::Glass => p.glass_hi,
+            Kind::Glass => p.fill,
         };
         if resp.is_pointer_button_down_on() {
             fill = lerp_color(fill, Color32::BLACK, 0.12);
         } else if resp.hovered() {
-            fill = lerp_color(fill, Color32::WHITE, 0.12);
+            fill = if kind == Kind::Glass { lerp_color(fill, p.text, 0.08) } else { lerp_color(fill, Color32::WHITE, 0.12) };
         }
         if !enabled {
             fill = fill.gamma_multiply(0.45);
         }
-        let hl = if kind == Kind::Glass { p.hl } else { 70 };
-        paint_glass(ui, rect, 17.0, fill, hl);
+        ui.painter().rect_filled(rect, 17.0, fill);
+        focus_ring(ui, &resp, rect, 17.0);
         let col = if enabled { txt_color } else { txt_color.gamma_multiply(0.6) };
         ui.painter().galley(rect.center() - galley.size() / 2.0, galley, col);
     }
@@ -236,18 +279,18 @@ fn pill(ui: &mut Ui, text: &str, kind: Kind) -> Response {
 fn toggle(ui: &mut Ui, on: bool) -> Response {
     let p = pal();
     let enabled = ui.is_enabled();
-    let (rect, resp) = ui.allocate_exact_size(vec2(50.0, 30.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(38.0, 22.0), Sense::click());
     let t = ui.ctx().animate_bool_responsive(resp.id, on);
     let mut bg = lerp_color(p.track, p.green, t);
     if !enabled {
         bg = bg.gamma_multiply(0.45);
     }
-    ui.painter().rect_filled(rect, 15.0, bg);
-    ui.painter().add(glass::highlight(rect, 15.0, 40));
+    ui.painter().rect_filled(rect, 11.0, bg);
+    focus_ring(ui, &resp, rect, 11.0);
     // Appuyée, la pastille grossit et devient une lentille de verre transparente.
     let press = ui.ctx().animate_bool_responsive(resp.id.with("press"), resp.is_pointer_button_down_on());
-    let (kw, kh) = (26.0 + 12.0 * press, 26.0 + 6.0 * press);
-    let x = egui::lerp(rect.left() + 2.0 + 13.0..=rect.right() - 2.0 - 13.0, t);
+    let (kw, kh) = (18.0 + 10.0 * press, 18.0 + 6.0 * press);
+    let x = egui::lerp(rect.left() + 2.0 + 9.0..=rect.right() - 2.0 - 9.0, t);
     let knob = Rect::from_center_size(pos2(x, rect.center().y), vec2(kw, kh));
     ui.painter().rect_filled(knob.translate(vec2(0.0, 1.5)), kh / 2.0, Color32::from_black_alpha((35.0 * (1.0 - press)) as u8));
     paint_glass(ui, knob, kh / 2.0, Color32::from_white_alpha((255.0 - 175.0 * press) as u8), 200);
@@ -258,16 +301,15 @@ fn toggle(ui: &mut Ui, on: bool) -> Response {
 fn segmented(ui: &mut Ui, id: &str, sel: &mut usize, items: &[&str], w: f32) -> bool {
     let p = pal();
     let mut changed = false;
-    let (rect, _) = ui.allocate_exact_size(vec2(w * items.len() as f32 + 6.0, 36.0), Sense::hover());
-    ui.painter().rect_filled(rect, 18.0, p.track);
+    let (rect, _) = ui.allocate_exact_size(vec2(w * items.len() as f32 + 4.0, 32.0), Sense::hover());
+    ui.painter().rect_filled(rect, 9.0, p.fill);
     let x = ui.ctx().animate_value_with_time(Id::unique(id), *sel as f32, 0.18);
-    let thumb = Rect::from_min_size(pos2(rect.left() + 3.0 + w * x, rect.top() + 3.0), vec2(w, 30.0));
-    ui.painter().rect_filled(thumb.translate(vec2(0.0, 1.5)), 15.0, Color32::from_black_alpha(p.shadow));
-    let thumb_fill = if DARK.load(Ordering::Relaxed) { Color32::from_white_alpha(40) } else { Color32::WHITE };
-    paint_glass(ui, thumb, 15.0, thumb_fill, p.hl);
+    let thumb = Rect::from_min_size(pos2(rect.left() + 2.0 + w * x, rect.top() + 2.0), vec2(w, 28.0));
+    paint_thumb(ui, thumb);
     for (i, item) in items.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(rect.left() + 3.0 + w * i as f32, rect.top() + 3.0), vec2(w, 30.0));
+        let r = Rect::from_min_size(pos2(rect.left() + 2.0 + w * i as f32, rect.top() + 2.0), vec2(w, 28.0));
         let resp = ui.interact(r, ui.scope_id().with((id, i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        focus_ring(ui, &resp, r, 7.0);
         if resp.clicked() && *sel != i {
             *sel = i;
             changed = true;
@@ -278,14 +320,23 @@ fn segmented(ui: &mut Ui, id: &str, sel: &mut usize, items: &[&str], w: f32) -> 
     changed
 }
 
+/// Pastille blanche (sombre: grise) d'un contrôle segmenté.
+fn paint_thumb(ui: &Ui, r: Rect) {
+    let p = pal();
+    let fill = if DARK.load(Ordering::Relaxed) { Color32::from_rgb(0x63, 0x63, 0x66) } else { Color32::WHITE };
+    ui.painter().rect_filled(r.translate(vec2(0.0, 1.0)), 7.0, Color32::from_black_alpha(p.shadow + 10));
+    ui.painter().rect_filled(r, 7.0, fill);
+}
+
 /// Puce de filtre.
 fn chip(ui: &mut Ui, text: &str, on: bool) -> bool {
     let p = pal();
     let c = if on { Color32::WHITE } else { p.text };
     let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(13.0), c);
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 24.0, 28.0), Sense::click());
-    let fill = if on { p.accent } else if resp.hovered() { p.glass_hi } else { p.glass };
-    paint_glass(ui, rect, 14.0, fill, if on { 60 } else { p.hl });
+    let fill = if on { p.accent } else if resp.hovered() { lerp_color(p.fill, p.text, 0.08) } else { p.fill };
+    ui.painter().rect_filled(rect, 14.0, fill);
+    focus_ring(ui, &resp, rect, 14.0);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, c);
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
@@ -296,10 +347,9 @@ fn tabbar(ui: &mut Ui, id: Id, sel: &mut usize, items: &[String]) -> bool {
     let p = pal();
     let mut changed = false;
     let resp = Frame::new()
-        .fill(p.glass)
-        .corner_radius(20.0)
-        .inner_margin(Margin::same(4))
-        .stroke(Stroke::new(1.0, p.rim))
+        .fill(p.fill)
+        .corner_radius(9.0)
+        .inner_margin(Margin::same(2))
         .show(ui, |ui| {
             let thumb = ui.painter().add(Shape::Noop);
             let mut target = None;
@@ -309,10 +359,11 @@ fn tabbar(ui: &mut Ui, id: Id, sel: &mut usize, items: &[String]) -> bool {
                     let on = *sel == i;
                     let font = if on { FontId::new(13.5, FontFamily::Name("bold".into())) } else { FontId::proportional(13.5) };
                     let galley = ui.painter().layout_no_wrap(t.clone(), font, if on { p.text } else { p.text2 });
-                    let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x + 26.0, 30.0), Sense::click());
+                    let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x + 26.0, 28.0), Sense::click());
                     if resp.hovered() && !on {
-                        ui.painter().rect_filled(r, 15.0, p.track.gamma_multiply(0.5));
+                        ui.painter().rect_filled(r, 7.0, p.fill);
                     }
+                    focus_ring(ui, &resp, r, 7.0);
                     ui.painter().galley(r.center() - galley.size() / 2.0, galley, p.text);
                     if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on {
                         *sel = i;
@@ -329,24 +380,20 @@ fn tabbar(ui: &mut Ui, id: Id, sel: &mut usize, items: &[String]) -> bool {
     if let Some(r) = target {
         let a = |k: &str, v: f32| ui.ctx().animate_value_with_time(id.with(k), v, 0.22);
         let r = Rect::from_min_size(pos2(a("x", r.left()), a("y", r.top())), vec2(a("w", r.width()), r.height()));
-        let fill = if DARK.load(Ordering::Relaxed) { Color32::from_white_alpha(40) } else { Color32::WHITE };
-        let mut shapes = vec![Shape::rect_filled(r.translate(vec2(0.0, 1.5)), 15.0, Color32::from_black_alpha(p.shadow))];
-        shapes.extend(glass_shapes(r, 15.0, fill, p.hl));
-        ui.painter().set(thumb, Shape::Vec(shapes));
+        let fill = if DARK.load(Ordering::Relaxed) { Color32::from_rgb(0x63, 0x63, 0x66) } else { Color32::WHITE };
+        let shadow = Shape::rect_filled(r.translate(vec2(0.0, 1.0)), 7.0, Color32::from_black_alpha(p.shadow + 10));
+        ui.painter().set(thumb, Shape::Vec(vec![shadow, Shape::rect_filled(r, 7.0, fill)]));
     }
-    let rect = resp.response.rect;
-    ui.painter().add(glass::highlight(rect, 20.0, p.hl / 2));
-    ui.painter().add(glass::rim(rect, 20.0, p.rim_top));
     changed
 }
 
 fn risk_badge(ui: &mut Ui, risk: u8) {
     let p = pal();
     let (txt, c) = match risk {
-        0 => ("Préférence", p.accent),
-        1 => ("Sûr", p.green),
-        2 => ("Avancé", p.orange),
-        _ => ("Risqué", p.red),
+        0 => ("■ Préférence", p.accent),
+        1 => ("● Sûr", p.green),
+        2 => ("▲ Avancé", lerp_color(p.orange, p.text, 0.35)),
+        _ => ("◆ Risqué", p.red),
     };
     let galley = ui.painter().layout_no_wrap(txt.into(), FontId::proportional(11.5), c);
     let (rect, _) = ui.allocate_exact_size(galley.size() + vec2(14.0, 4.0), Sense::hover());
@@ -360,7 +407,8 @@ fn keycap(ui: &mut Ui, text: &str) {
     let galley = ui.painter().layout_no_wrap(text.into(), FontId::new(13.0, FontFamily::Name("bold".into())), p.text);
     let (rect, _) = ui.allocate_exact_size(vec2(galley.size().x.max(14.0) + 18.0, 28.0), Sense::hover());
     ui.painter().rect_filled(rect.translate(vec2(0.0, 2.0)), 8.0, Color32::from_black_alpha(p.shadow + 10));
-    paint_glass(ui, rect, 8.0, p.glass_hi, p.hl);
+    ui.painter().rect_filled(rect, 8.0, p.card);
+    ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0, p.sep), egui::StrokeKind::Inside);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, p.text);
 }
 
@@ -424,16 +472,16 @@ fn section(ui: &mut Ui, title: &str) {
 }
 
 /// Tuile d'action rapide.
-fn tile(ui: &mut Ui, icon: &str, title: &str, sub: &str, tint: Color32) -> bool {
+fn tile(ui: &mut Ui, icon: &str, title: &str, sub: &str) -> bool {
     let p = pal();
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::click());
     let lift = ui.ctx().animate_bool_responsive(resp.id, resp.hovered()) * 2.0;
     let rect = rect.translate(vec2(0.0, -lift));
-    ui.painter().rect_filled(rect.translate(vec2(0.0, 6.0)).shrink(4.0), 22.0, Color32::from_black_alpha(p.shadow));
-    paint_glass(ui, rect, 22.0, p.glass, p.hl);
+    ui.painter().rect_filled(rect.translate(vec2(0.0, 1.0)), 14.0, Color32::from_black_alpha(p.shadow / 2 + 4));
+    ui.painter().rect_filled(rect, 14.0, p.card);
+    focus_ring(ui, &resp, rect, 14.0);
     let ic = Rect::from_min_size(rect.min + vec2(16.0, 16.0), vec2(34.0, 34.0));
-    paint_glass(ui, ic, 11.0, tint, 80);
-    ui.painter().text(ic.center(), Align2::CENTER_CENTER, icon, FontId::proportional(17.0), Color32::WHITE);
+    ui.painter().text(ic.center(), Align2::CENTER_CENTER, icon, FontId::proportional(20.0), p.accent);
     let tf = FontId::new(14.5, FontFamily::Name("bold".into()));
     ui.painter().text(rect.min + vec2(16.0, 60.0), Align2::LEFT_TOP, title, tf, p.text);
     ui.painter().text(rect.min + vec2(16.0, 78.0), Align2::LEFT_TOP, sub, FontId::proportional(12.0), p.text2);
@@ -1001,9 +1049,18 @@ impl App {
         glass::fonts(&cc.egui_ctx);
         let prefs: serde_json::Value =
             std::fs::read_to_string(gui_prefs()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        DARK.store(prefs["dark"].as_bool().unwrap_or(false), Ordering::Relaxed);
+        // Thème: celui de Windows par défaut; anciens réglages « dark » repris comme choix manuel.
+        let theme = prefs["theme"].as_u64().map(|t| t.min(2) as u8).or_else(|| prefs["dark"].as_bool().map(|d| 1 + d as u8)).unwrap_or(0);
+        THEME.store(theme, Ordering::Relaxed);
+        let sys_dark = cc.egui_ctx.system_theme() == Some(egui::Theme::Dark);
+        DARK.store(if theme == 0 { sys_dark } else { theme == 2 }, Ordering::Relaxed);
+        OPAQUE.store(
+            matches!(system().get(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency"), Some(Val::Dword(0))),
+            Ordering::Relaxed,
+        );
         BLUR.store(cfg!(windows) && prefs["blur"].as_bool().unwrap_or(false), Ordering::Relaxed);
         if let Ok(v) = std::env::var("OPTIRUST_DARK") {
+            THEME.store(1 + (v == "1") as u8, Ordering::Relaxed);
             DARK.store(v == "1", Ordering::Relaxed);
         }
         apply_style(&cc.egui_ctx);
@@ -1160,7 +1217,7 @@ impl App {
 
     fn save_prefs(&self) {
         let _ = std::fs::create_dir_all(data_dir());
-        let prefs = serde_json::json!({ "dark": DARK.load(Ordering::Relaxed), "blur": BLUR.load(Ordering::Relaxed), "onboarded": self.onboarded, "auto_check": self.auto_check, "beta": self.beta });
+        let prefs = serde_json::json!({ "theme": THEME.load(Ordering::Relaxed), "dark": DARK.load(Ordering::Relaxed), "blur": BLUR.load(Ordering::Relaxed), "onboarded": self.onboarded, "auto_check": self.auto_check, "beta": self.beta });
         let _ = std::fs::write(gui_prefs(), prefs.to_string());
     }
 
@@ -1221,7 +1278,7 @@ impl App {
             self.ocfg = o.normalized();
         }
         if let Some(d) = doc["dark"].as_bool() {
-            self.set_dark(d);
+            self.set_theme(1 + d as u8);
         }
         let ids: Vec<String> = doc["tweaks"]
             .as_array()
@@ -1244,6 +1301,13 @@ impl App {
 
     fn notify(&mut self, s: impl Into<String>) {
         self.toast = Some((s.into(), Instant::now()));
+    }
+
+    /// 0 = thème de Windows, 1 = clair, 2 = sombre.
+    fn set_theme(&mut self, theme: u8) {
+        THEME.store(theme, Ordering::Relaxed);
+        let dark = if theme == 0 { self.ctx.system_theme() == Some(egui::Theme::Dark) } else { theme == 2 };
+        self.set_dark(dark);
     }
 
     fn set_dark(&mut self, dark: bool) {
@@ -1997,21 +2061,20 @@ impl App {
             ui.add_space(8.0);
         }
         ui.columns(4, |c| {
-            if tile(&mut c[0], "⚡", "Optimiser", &format!("Profil {}", PROFILE_NAMES[self.profile]), p.accent) {
+            if tile(&mut c[0], "⚡", "Optimiser", &format!("Profil {}", PROFILE_NAMES[self.profile])) {
                 *act = Some(self.confirm_profile());
             }
             let sub = self.estimate.map_or("Temporaires et caches".into(), |e| format!("{:.0} Mo à libérer", e as f64 / 1e6));
-            if tile(&mut c[1], "🗑", "Nettoyer", &sub, p.orange) {
+            if tile(&mut c[1], "🗑", "Nettoyer", &sub) {
                 self.page = Page::Clean;
                 *act = Some(Act::Estimate);
             }
-            if tile(&mut c[2], "🌐", "Tester le DNS", "Trouver le plus rapide", Color32::from_rgb(0x30, 0xB0, 0xC7)) {
+            if tile(&mut c[2], "🌐", "Tester le DNS", "Trouver le plus rapide") {
                 self.page = Page::Network;
                 *act = Some(Act::DnsTest);
             }
             let sub = if overlay_on { format!("Actif · {}", self.ocfg.hotkey) } else { "Désactivé".into() };
-            let tint = if overlay_on { p.green } else { Color32::from_rgb(0xAF, 0x52, 0xDE) };
-            if tile(&mut c[3], "📊", "Overlay", &sub, tint) {
+            if tile(&mut c[3], "📊", "Overlay", &sub) {
                 *act = Some(Act::Overlay(!overlay_on));
             }
         });
@@ -2130,22 +2193,61 @@ impl App {
         v
     }
 
+    /// Optimisations: colonne de catégories à gauche, réglages à droite.
     fn page_tweaks(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
         let p = pal();
-        ui.horizontal_wrapped(|ui| {
-            for (f, label) in [
-                (Filter::All, "Tous"),
-                (Filter::On, "Activés"),
-                (Filter::Off, "Désactivés"),
-                (Filter::Safe, "Sûrs"),
-                (Filter::Advanced, "Avancés"),
-                (Filter::Risky, "Risqués"),
-            ] {
-                if chip(ui, label, self.filter == f) {
-                    self.filter = f;
-                }
-            }
+        let tabs = self.tweak_tabs();
+        let mut tab = self.sub[Page::Tweaks as usize].min(tabs.len() - 1);
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(210.0);
+                card_with(ui, 14.0, 6, |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    for (i, t) in tabs.iter().enumerate() {
+                        let (label, count) = t.split_once("  ").unwrap_or((t, ""));
+                        let sel = tab == i && self.search.is_empty();
+                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+                        if sel {
+                            ui.painter().rect_filled(r, 8.0, p.accent);
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(r, 8.0, p.fill);
+                        }
+                        focus_ring(ui, &resp, r, 8.0);
+                        let c = if sel { Color32::WHITE } else { p.text };
+                        let font = if sel { FontId::new(13.0, FontFamily::Name("bold".into())) } else { FontId::proportional(13.0) };
+                        ui.painter().text(r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, label, font, c);
+                        ui.painter().text(r.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, count, FontId::proportional(12.5), if sel { c } else { p.text2 });
+                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            tab = i;
+                            self.search.clear();
+                        }
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            ui.vertical(|ui| {
+                ui.set_max_width(ui.available_width() - 10.0); // marge pour la barre de défilement
+                self.tweak_list(ui, act, tab)
+            });
         });
+        self.sub[Page::Tweaks as usize] = tab;
+    }
+
+    fn tweak_list(&mut self, ui: &mut Ui, act: &mut Option<Act>, tab: usize) {
+        let p = pal();
+        const FILTERS: [(Filter, &str); 6] = [
+            (Filter::All, "Tous"),
+            (Filter::On, "Actifs"),
+            (Filter::Off, "Inactifs"),
+            (Filter::Safe, "● Sûrs"),
+            (Filter::Advanced, "▲ Avancés"),
+            (Filter::Risky, "◆ Risqués"),
+        ];
+        let mut f = FILTERS.iter().position(|x| x.0 == self.filter).unwrap_or(0);
+        let labels: Vec<String> = FILTERS.iter().map(|x| x.1.to_string()).collect();
+        if tabbar(ui, Id::unique("tweak_filter"), &mut f, &labels) {
+            self.filter = FILTERS[f].0;
+        }
         let q = self.search.to_lowercase();
         let filter = self.filter;
         let keep = |r: &Row| {
@@ -2160,7 +2262,6 @@ impl App {
                 }
         };
         let mut cats = self.tweak_cats();
-        let tab = self.sub[Page::Tweaks as usize];
         if q.is_empty() && tab > 0 && tab <= cats.len() {
             cats = vec![cats[tab - 1]];
         }
@@ -2738,12 +2839,12 @@ impl App {
                 ui,
                 "Thème",
                 |ui| {
-                    ui.label(muted("Aussi disponible en bas de la barre latérale."));
+                    ui.label(muted("« Système » suit le mode clair ou sombre de Windows."));
                 },
                 |ui| {
-                    let mut theme = DARK.load(Ordering::Relaxed) as usize;
-                    if segmented(ui, "theme2", &mut theme, &["☀ Clair", "🌙 Sombre"], 104.0) {
-                        self.set_dark(theme == 1);
+                    let mut theme = THEME.load(Ordering::Relaxed) as usize;
+                    if segmented(ui, "theme2", &mut theme, &["Système", "Clair", "Sombre"], 90.0) {
+                        self.set_theme(theme as u8);
                     }
                 },
             );
@@ -4519,6 +4620,12 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let p = pal();
         let mut act: Option<Act> = None;
+        if THEME.load(Ordering::Relaxed) == 0
+            && let Some(t) = ctx.system_theme()
+            && (t == egui::Theme::Dark) != DARK.load(Ordering::Relaxed)
+        {
+            self.set_dark(t == egui::Theme::Dark);
+        }
         paint_background(ui);
 
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| p.extension().is_some_and(|e| e == "json"))) {
@@ -4552,16 +4659,16 @@ impl eframe::App for App {
         }
         egui::Panel::left("nav")
             .resizable(false)
-            .exact_size(250.0)
+            .exact_size(244.0)
             .show_separator_line(false)
-            .frame(Frame::NONE.inner_margin(Margin { left: 12, right: 0, top: 12, bottom: 12 }))
+            .frame(Frame::NONE.inner_margin(Margin { left: 10, right: 0, top: 10, bottom: 10 }))
             .show(ui, |ui| {
-                card_with(ui, 26.0, 14, |ui| {
+                glass_card(ui, 22.0, 12, |ui| {
                     ui.set_min_height(ui.available_height());
                     ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
-                        paint_glass(ui, r, 11.0, p.accent, 80);
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, "⚡", FontId::proportional(18.0), Color32::WHITE);
+                        let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                        ui.painter().rect_filled(r, 9.0, p.accent);
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, "⚡", FontId::proportional(16.0), Color32::WHITE);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.label(bold("optirust", 17.0));
@@ -4569,22 +4676,23 @@ impl eframe::App for App {
                         });
                     });
                     ui.add_space(10.0);
-                    let nav_h = ui.available_height() - 80.0;
+                    let nav_h = ui.available_height() - 30.0;
                     egui::ScrollArea::vertical().max_height(nav_h).show(ui, |ui| for (n, (pg, icon, label, _)) in PAGES.iter().enumerate() {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         if let Some((_, g)) = GROUPS.iter().find(|g| g.0 == n) {
                             ui.add_space(8.0);
-                            ui.label(RichText::new(*g).size(10.5).color(p.text2).extra_letter_spacing(0.8));
+                            ui.label(RichText::new(capitalize(&g.to_lowercase())).size(11.5).strong().color(p.text2));
                         }
                         let selected = self.page == *pg;
                         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
                         if selected {
-                            paint_glass(ui, r, 18.0, p.glass_hi, p.hl);
+                            ui.painter().rect_filled(r, 10.0, p.accent.gamma_multiply(0.14));
                         } else if resp.hovered() {
-                            ui.painter().rect_filled(r, 18.0, p.track.gamma_multiply(0.6));
+                            ui.painter().rect_filled(r, 10.0, p.fill);
                         }
+                        focus_ring(ui, &resp, r, 10.0);
                         ui.painter().text(r.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, *icon, FontId::proportional(15.0), p.accent);
-                        let font = if selected { FontId::new(14.0, FontFamily::Name("bold".into())) } else { FontId::proportional(14.0) };
+                        let font = if selected { FontId::new(13.5, FontFamily::Name("bold".into())) } else { FontId::proportional(13.5) };
                         let color = if selected { p.accent } else { p.text };
                         ui.painter().text(r.left_center() + vec2(42.0, 0.0), Align2::LEFT_CENTER, *label, font, color);
                         if *pg == Page::Overlay && self.overlay_on {
@@ -4596,39 +4704,34 @@ impl eframe::App for App {
                     });
                     ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                         ui.label(muted(format!("v{}{}", env!("CARGO_PKG_VERSION"), if cfg!(windows) { "" } else { " · démo" })));
-                        let mut theme = DARK.load(Ordering::Relaxed) as usize;
-                        if segmented(ui, "theme", &mut theme, &["☀ Clair", "🌙 Sombre"], 104.0) {
-                            self.set_dark(theme == 1);
-                        }
                     });
                 });
             });
 
-        egui::CentralPanel::default().frame(Frame::NONE.inner_margin(Margin { left: 26, right: 26, top: 20, bottom: 12 })).show(ui, |ui| {
+        egui::CentralPanel::default().frame(Frame::NONE.inner_margin(Margin { left: 16, right: 14, top: 10, bottom: 12 })).show(ui, |ui| {
             let (_, _, title, sub) = PAGES.iter().find(|x| x.0 == self.page).copied().unwrap_or(PAGES[0]);
-            ui.horizontal(|ui| {
+            // Barre du haut en verre: titre, sous-titre, recherche.
+            glass_card(ui, 18.0, 10, |ui| ui.horizontal(|ui| {
+                ui.add_space(8.0);
                 ui.vertical(|ui| {
-                    ui.label(bold(title, 30.0));
-                    ui.label(RichText::new(sub).color(p.text2).size(14.0));
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(bold(title, 21.0));
+                    ui.label(RichText::new(sub).color(p.text2).size(12.5));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let te = egui::TextEdit::singleline(&mut self.search)
                         .id(Id::unique("search"))
                         .hint_text("🔍  Rechercher   Ctrl+F")
-                        .desired_width(270.0)
-                        .margin(vec2(16.0, 9.0))
-                        .frame(Frame::new().fill(p.glass_hi).corner_radius(19.0).inner_margin(Margin::symmetric(16, 9)).stroke(Stroke::new(1.0, p.rim)));
+                        .desired_width(230.0)
+                        .frame(Frame::new().fill(p.fill).corner_radius(16.0).inner_margin(Margin::symmetric(14, 7)));
                     if ui.add(te).changed() && !self.search.is_empty() {
                         self.page = Page::Tweaks;
                     }
                 });
-            });
-            ui.add_space(6.0);
-            let tabs: Vec<String> = if self.page == Page::Tweaks {
-                if self.search.is_empty() { self.tweak_tabs() } else { vec![] }
-            } else {
-                page_tabs(self.page).iter().map(|t| t.to_string()).collect()
-            };
+            }));
+            ui.add_space(10.0);
+            // Optimisations a sa propre colonne de catégories.
+            let tabs: Vec<String> = if self.page == Page::Tweaks { vec![] } else { page_tabs(self.page).iter().map(|t| t.to_string()).collect() };
             if !tabs.is_empty() {
                 let cur = &mut self.sub[self.page as usize];
                 *cur = (*cur).min(tabs.len() - 1);
@@ -4724,7 +4827,7 @@ impl eframe::App for App {
         if let Some(c) = &self.confirm {
             let mut answer = None;
             let modal = egui::Modal::new(Id::unique("confirm")).backdrop_color(Color32::from_black_alpha(90)).frame(Frame::new().fill(pal().bg).corner_radius(26.0)).show(&ctx, |ui| {
-                card_with(ui, 26.0, 24, |ui| {
+                glass_card(ui, 26.0, 24, |ui| {
                     ui.set_width(400.0);
                     ui.label(bold(&c.title, 18.0));
                     ui.add_space(4.0);
