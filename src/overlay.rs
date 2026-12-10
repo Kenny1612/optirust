@@ -98,6 +98,8 @@ pub struct OverlayCfg {
     pub metrics: Vec<(Metric, bool)>,
     /// Raccourci global pour démarrer / arrêter l'enregistrement d'une session.
     pub record_hotkey: String,
+    /// Raccourci global « boost »: libère la mémoire en attente sans ouvrir optirust.
+    pub boost_hotkey: String,
     /// N'afficher l'overlay que lorsqu'un jeu connu est au premier plan.
     pub only_in_game: bool,
     /// Mode jeu automatique: plan Performances élevées et fermeture d'applications pendant le jeu.
@@ -125,6 +127,17 @@ pub struct OverlayCfg {
     pub games: BTreeMap<String, OverlayCfg>,
 }
 
+impl OverlayCfg {
+    /// Raccourcis globaux par emplacement: 0 afficher, 1 enregistrer, 2 boost.
+    pub fn hotkey_slot(&mut self, slot: u8) -> &mut String {
+        match slot {
+            0 => &mut self.hotkey,
+            1 => &mut self.record_hotkey,
+            _ => &mut self.boost_hotkey,
+        }
+    }
+}
+
 impl Default for OverlayCfg {
     fn default() -> Self {
         let on = [Metric::Fps, Metric::FrameTime, Metric::Low1, Metric::Cpu, Metric::Gpu, Metric::Ram];
@@ -150,6 +163,7 @@ impl Default for OverlayCfg {
             interval_ms: 500,
             metrics: Metric::ALL.iter().map(|m| (*m, on.contains(m))).collect(),
             record_hotkey: "Shift+F11".into(),
+            boost_hotkey: "Shift+F9".into(),
             only_in_game: false,
             game_mode: false,
             game_exes: vec![],
@@ -361,7 +375,7 @@ pub fn draw(ui: &mut Ui, cfg: &OverlayCfg, s: &Sample) -> egui::Vec2 {
             hl
         });
     let fps_drop = cfg.alert_fps && s.fps.is_some_and(|f| f < cfg.fps_target as f32 / 2.0);
-    let too_hot = cfg.alert_temp > 0 && s.gpu_temp.is_some_and(|t| t >= cfg.alert_temp as f32);
+    let too_hot = cfg.alert_temp > 0 && [s.gpu_temp, s.cpu_temp].iter().flatten().any(|t| *t >= cfg.alert_temp as f32);
     if fps_drop || too_hot {
         let rect = resp.response.rect;
         let on = (ui.input(|i| i.time) * 2.0) as i64 % 2 == 0;

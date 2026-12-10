@@ -10,6 +10,7 @@ pub mod agent;
 pub mod apps;
 pub mod bench;
 pub mod disk;
+pub mod extra;
 pub mod games;
 pub mod glass;
 pub mod media;

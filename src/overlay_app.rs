@@ -36,6 +36,8 @@ struct Shared {
     recording: AtomicBool,
     show_id: AtomicU32,
     rec_id: AtomicU32,
+    boost_id: AtomicU32,
+    boost_at: Mutex<Option<(Instant, String)>>,
     interval: AtomicU32,
     cfg: Mutex<OverlayCfg>,
     sample: Mutex<Sample>,
@@ -156,6 +158,14 @@ impl App {
                     sh.visible.fetch_xor(true, Ordering::Relaxed);
                 } else if e.id == sh.rec_id.load(Ordering::Relaxed) {
                     sh.recording.fetch_xor(true, Ordering::Relaxed);
+                } else if e.id == sh.boost_id.load(Ordering::Relaxed) {
+                    let before = crate::tune::free_mb();
+                    let msg = match (crate::tune::purge_standby(), before, crate::tune::free_mb()) {
+                        (Ok(()), Some(a), Some(b)) => format!("⚡ Boost: {:.0} Mo libérés", (b - a).max(0.0)),
+                        (Ok(()), ..) => "⚡ Boost: mémoire libérée".into(),
+                        (Err(e), ..) => format!("Boost impossible: {e}"),
+                    };
+                    *lock(&sh.boost_at) = Some((Instant::now(), msg));
                 }
                 ctx.request_repaint();
             }
@@ -183,7 +193,11 @@ impl App {
         let Some(m) = &self.hotkeys else { return };
         let _ = m.unregister_all(&self.registered);
         self.registered.clear();
-        for (text, slot) in [(&self.cfg.hotkey, &self.shared.show_id), (&self.cfg.record_hotkey, &self.shared.rec_id)] {
+        for (text, slot) in [
+            (&self.cfg.hotkey, &self.shared.show_id),
+            (&self.cfg.record_hotkey, &self.shared.rec_id),
+            (&self.cfg.boost_hotkey, &self.shared.boost_id),
+        ] {
             if let Ok(h) = text.parse::<HotKey>()
                 && m.register(h).is_ok()
             {
@@ -272,7 +286,7 @@ impl App {
             if self.cfg.place_mode && !new.place_mode {
                 return self.finish_placing(ctx); // l'interface a validé la position
             }
-            let hotkeys_changed = (&new.hotkey, &new.record_hotkey) != (&self.cfg.hotkey, &self.cfg.record_hotkey);
+            let hotkeys_changed = (&new.hotkey, &new.record_hotkey, &new.boost_hotkey) != (&self.cfg.hotkey, &self.cfg.record_hotkey, &self.cfg.boost_hotkey);
             self.cfg = new;
             self.shared.interval.store(self.cfg.interval_ms, Ordering::Relaxed);
             *lock(&self.shared.cfg) = self.cfg.clone();
@@ -312,6 +326,13 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
             if show {
                 size = overlay::draw(ui, cfg, &s);
+            }
+            // Retour du raccourci boost, visible 3 s même overlay masqué.
+            if let Some((at, msg)) = lock(&self.shared.boost_at).clone()
+                && at.elapsed() < Duration::from_secs(3)
+            {
+                let r = ui.label(egui::RichText::new(msg).color(Color32::WHITE).size(14.0).background_color(Color32::from_black_alpha(200))).rect;
+                size = egui::vec2(size.x.max(r.width()), if show { size.y + r.height() + 4.0 } else { r.height() });
             }
             if placing {
                 let hint = egui::RichText::new("Glissez · clic droit pour valider").color(egui::Color32::WHITE).background_color(egui::Color32::from_black_alpha(200));

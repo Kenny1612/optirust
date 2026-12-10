@@ -123,6 +123,12 @@ fn task_off(id: &str, name: &str, tasks: &[&str]) -> Tweak {
     })
 }
 
+/// Type de démarrage d'un service choisi dans la page Applications > Services (annulable comme un réglage).
+pub fn service(name: &str, start: u32) -> Tweak {
+    let mode = ["démarrage", "système", "automatique", "manuel", "désactivé"].get(start as usize).copied().unwrap_or("?");
+    t(&format!("SRV-{name}"), &format!("Service {name}: {mode}"), 2, vec![svc(name, start)])
+}
+
 /// Réglages pour un jeu précis: priorité CPU/IO haute + GPU haute performance.
 pub fn game(exe_path: &str) -> Tweak {
     let exe = exe_path.rsplit(['\\', '/']).next().unwrap_or(exe_path);

@@ -7,7 +7,7 @@ use eframe::egui::{
     RichText, Sense, Shadow, Shape, Stroke, TextStyle, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 use optirust::{
-    agent, apps, disk, bench, glass,
+    agent, apps, bench, disk, extra, glass,
     overlay::{self, OverlayCfg},
     perf::Sample,
     perf, session, sys, tune, tweaks, *,
@@ -444,39 +444,59 @@ enum Page {
 const PAGES: &[(Page, &str, &str, &str)] = &[
     (Page::Home, "🏠", "Accueil", "Votre PC en un coup d'œil."),
     (Page::Tweaks, "⚡", "Optimisations", "Chaque réglage s'annule en un clic: la valeur d'origine est restaurée."),
-    (Page::Games, "🎮", "Jeux", "Priorité processeur et disque élevée, carte graphique haute performance."),
+    (Page::Games, "🎮", "Jeux", "Priorité, mode jeu automatique et tests de performance."),
+    (Page::Network, "🌐", "Réseau", "DNS, latence des services de jeu, profil de connexion et Wi-Fi."),
+    (Page::Clean, "🗑", "Nettoyage", "Libérez de l'espace et retirez les applications inutiles."),
+    (Page::Disk, "💽", "Disque", "Ce qui prend de la place, fichiers en double et santé des disques."),
+    (Page::Apps, "🧩", "Applications", "Démarrage, installation, mises à jour, pilotes, tâches et services."),
+    (Page::Monitor, "📈", "Moniteur", "Processeur, carte graphique, mémoire, températures et processus en direct."),
     (Page::Overlay, "📊", "Overlay", "Vos performances par-dessus le jeu, entièrement personnalisables."),
     (Page::Sessions, "⏱", "Sessions", "Enregistrez vos parties et comparez avant / après optimisation."),
-    (Page::Network, "🌐", "Réseau", "Choisissez le serveur DNS le plus rapide depuis chez vous."),
-    (Page::Clean, "🗑", "Nettoyage", "Libérez de l'espace et retirez les applications inutiles."),
-    (Page::Apps, "🧩", "Applications", "Programmes lancés au démarrage et programmes installés."),
-    (Page::Disk, "💽", "Disque", "Ce qui prend de la place, fichiers en double et santé des disques."),
-    (Page::Tools, "🔧", "Outils", "Mémoire, corbeille, disques, réseau et réparation de Windows en un clic."),
-    (Page::Monitor, "📈", "Moniteur", "Processeur, carte graphique, mémoire et températures en direct."),
-    (Page::Backups, "⟲", "Sauvegardes", "Toutes les valeurs d'origine, restaurables à tout moment."),
-    (Page::Log, "📄", "Journal", "Détail de chaque opération, aussi enregistré sur le disque."),
+    (Page::Tools, "🔧", "Outils", "Outils en un clic, réparation de Windows, fiche du PC et bloqueur de pubs."),
+    (Page::Backups, "⟲", "Sauvegardes", "Valeurs d'origine, points de restauration et sauvegarde des pilotes."),
     (Page::Updates, "⬇", "Mises à jour", "Nouvelles versions, notes de version et retour à la version précédente."),
+    (Page::Log, "📄", "Journal", "Détail de chaque opération, aussi enregistré sur le disque."),
     (Page::Settings, "⚙", "Réglages", "Apparence, démarrage, configuration et assistance."),
 ];
 
-/// Outils en un clic: (titre, description, commande, confirmation demandée).
-const TOOLS: &[(&str, &str, &str, bool)] = &[
-    ("Libérer la mémoire", "Vide la mémoire « en attente » de Windows. Utile avant de lancer un jeu.", "ram", false),
-    ("Vider la corbeille", "Supprime définitivement le contenu de la corbeille de tous les disques.", "PowerShell -NoProfile -Command Clear-RecycleBin -Force -ErrorAction SilentlyContinue", true),
-    ("Vider le cache DNS", "Corrige les sites qui ne s'ouvrent plus après un changement de réseau ou de DNS.", "ipconfig /flushdns", false),
-    ("Optimiser les disques", "TRIM pour les SSD, défragmentation pour les disques durs. Plusieurs minutes.", "defrag /C /O /H", false),
-    ("Réparer les fichiers de Windows", "DISM puis SFC: répare les fichiers système abîmés. 10 à 30 minutes.", "DISM /Online /Cleanup-Image /RestoreHealth && sfc /scannow", true),
-    ("Nettoyer les composants Windows Update", "Supprime les anciennes versions des mises à jour installées (WinSxS). Plusieurs minutes, non réversible.", "Dism /Online /Cleanup-Image /StartComponentCleanup", true),
-    ("Rapport de batterie (portable)", "Capacité réelle et usure de la batterie, ouvert dans le navigateur.", "powercfg /batteryreport /output \"%TEMP%\\batterie.html\" && start \"\" \"%TEMP%\\batterie.html\"", false),
-    ("Rapport d'énergie", "Analyse de 60 s: ce qui empêche la mise en veille ou vide la batterie.", "powercfg /energy /output \"%TEMP%\\energie.html\" /duration 60 & start \"\" \"%TEMP%\\energie.html\"", false),
-    ("Plan d'alimentation Performances optimales", "Ajoute le plan caché « Performances optimales » de Windows (à choisir ensuite dans les options d'alimentation). Déconseillé sur portable.", "powercfg -duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61", false),
-    ("Nettoyage de disque Windows", "Ouvre l'outil de nettoyage intégré à Windows, toutes les catégories cochées.", "cleanmgr.exe /d C: /VERYLOWDISK", false),
-    (NET_GAME, "Connexion TCP réglée pour le jeu: auto-réglage TCP désactivé, URO activé. Peut baisser les débits de téléchargement.", "netsh int tcp set global autotuninglevel=disabled & netsh int tcp set security profiles=disabled & netsh winsock set autotuning on & netsh int set global uro=enabled", false),
-    (NET_DL, "Remet les réglages TCP par défaut de Windows (auto-réglage normal): débits maximum pour les téléchargements.", "netsh int tcp set global autotuninglevel=normal & netsh int tcp set security profiles=normal & netsh winsock set autotuning on & netsh int set global uro=enabled", false),
-    ("Réparer Windows Update", "Arrête les services de mise à jour, renomme leurs caches (SoftwareDistribution, catroot2) puis les relance. À faire si les mises à jour bloquent.", "net stop wuauserv & net stop bits & net stop cryptsvc & rd /s /q \"%SystemRoot%\\SoftwareDistribution.old\" & ren \"%SystemRoot%\\SoftwareDistribution\" SoftwareDistribution.old & rd /s /q \"%SystemRoot%\\System32\\catroot2.old\" & ren \"%SystemRoot%\\System32\\catroot2\" catroot2.old & net start cryptsvc & net start bits & net start wuauserv", true),
-    ("Réparer winget", "Réinscrit le Programme d'installation d'applications de Windows si la commande winget ne marche plus.", "powershell -NoProfile -Command \"Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\"", false),
-    ("Resynchroniser l'heure", "Remet l'horloge à l'heure exacte depuis Internet.", "net start w32time & w32tm /resync /force", false),
-    ("Réinitialiser le réseau", "Remet à zéro Winsock et la pile TCP/IP en cas de problème de connexion. Redémarrage nécessaire.", "netsh winsock reset && netsh int ip reset", true),
+/// Titres de groupe dans la barre latérale: (index dans PAGES du premier élément, titre).
+const GROUPS: &[(usize, &str)] = &[(1, "OPTIMISER"), (4, "NETTOYER"), (7, "SURVEILLER"), (10, "SYSTÈME")];
+
+/// Onglets de chaque page (vide = pas d'onglets). Optimisations: onglets construits d'après les catégories.
+fn page_tabs(page: Page) -> &'static [&'static str] {
+    match page {
+        Page::Games => &["Mes jeux", "Mode jeu automatique", "Carte graphique"],
+        Page::Network => &["DNS", "Latence des jeux", "Profil de connexion", "Wi-Fi"],
+        Page::Clean => &["Fichiers", "Raccourcis cassés", "Applications préinstallées"],
+        Page::Disk => &["Espace", "Doublons", "Santé"],
+        Page::Apps => &["Démarrage", "Installées", "Installer", "Mises à jour", "Pilotes", "Tâches", "Services"],
+        Page::Monitor => &["Graphiques", "Processus"],
+        Page::Overlay => &["Général", "Position et apparence", "Mesures", "Lecture en cours"],
+        Page::Tools => &["Outils rapides", "Réparation", "Fiche PC", "Bloqueur de pubs", "Panneaux Windows"],
+        Page::Backups => &["Réglages optirust", "Points de restauration", "Pilotes"],
+        _ => &[],
+    }
+}
+
+/// Outils en un clic: (titre, description, commande, confirmation demandée, groupe: 0 rapide, 1 réparation, 2 réseau, 3 sauvegarde).
+const TOOLS: &[(&str, &str, &str, bool, u8)] = &[
+    ("Sauvegarder les pilotes", "Copie tous les pilotes installés dans Documents\\optirust-pilotes. Utile avant de réinstaller Windows.", "mkdir \"%USERPROFILE%\\Documents\\optirust-pilotes\" 2>nul & dism /online /export-driver /destination:\"%USERPROFILE%\\Documents\\optirust-pilotes\"", false, 3),
+    ("Libérer la mémoire", "Vide la mémoire « en attente » de Windows. Utile avant de lancer un jeu.", "ram", false, 0),
+    ("Vider la corbeille", "Supprime définitivement le contenu de la corbeille de tous les disques.", "PowerShell -NoProfile -Command Clear-RecycleBin -Force -ErrorAction SilentlyContinue", true, 0),
+    ("Vider le cache DNS", "Corrige les sites qui ne s'ouvrent plus après un changement de réseau ou de DNS.", "ipconfig /flushdns", false, 0),
+    ("Optimiser les disques", "TRIM pour les SSD, défragmentation pour les disques durs. Plusieurs minutes.", "defrag /C /O /H", false, 0),
+    ("Réparer les fichiers de Windows", "DISM puis SFC: répare les fichiers système abîmés. 10 à 30 minutes.", "DISM /Online /Cleanup-Image /RestoreHealth && sfc /scannow", true, 1),
+    ("Nettoyer les composants Windows Update", "Supprime les anciennes versions des mises à jour installées (WinSxS). Plusieurs minutes, non réversible.", "Dism /Online /Cleanup-Image /StartComponentCleanup", true, 1),
+    ("Rapport de batterie (portable)", "Capacité réelle et usure de la batterie, ouvert dans le navigateur.", "powercfg /batteryreport /output \"%TEMP%\\batterie.html\" && start \"\" \"%TEMP%\\batterie.html\"", false, 0),
+    ("Rapport d'énergie", "Analyse de 60 s: ce qui empêche la mise en veille ou vide la batterie.", "powercfg /energy /output \"%TEMP%\\energie.html\" /duration 60 & start \"\" \"%TEMP%\\energie.html\"", false, 0),
+    ("Plan d'alimentation Performances optimales", "Ajoute le plan caché « Performances optimales » de Windows (à choisir ensuite dans les options d'alimentation). Déconseillé sur portable.", "powercfg -duplicatescheme e9a42b02-d5df-448d-aa00-03f14749eb61", false, 0),
+    ("Nettoyage de disque Windows", "Ouvre l'outil de nettoyage intégré à Windows, toutes les catégories cochées.", "cleanmgr.exe /d C: /VERYLOWDISK", false, 0),
+    (NET_GAME, "Connexion TCP réglée pour le jeu: auto-réglage TCP désactivé, URO activé. Peut baisser les débits de téléchargement.", "netsh int tcp set global autotuninglevel=disabled & netsh int tcp set security profiles=disabled & netsh winsock set autotuning on & netsh int set global uro=enabled", false, 2),
+    (NET_DL, "Remet les réglages TCP par défaut de Windows (auto-réglage normal): débits maximum pour les téléchargements.", "netsh int tcp set global autotuninglevel=normal & netsh int tcp set security profiles=normal & netsh winsock set autotuning on & netsh int set global uro=enabled", false, 2),
+    ("Réparer Windows Update", "Arrête les services de mise à jour, renomme leurs caches (SoftwareDistribution, catroot2) puis les relance. À faire si les mises à jour bloquent.", "net stop wuauserv & net stop bits & net stop cryptsvc & rd /s /q \"%SystemRoot%\\SoftwareDistribution.old\" & ren \"%SystemRoot%\\SoftwareDistribution\" SoftwareDistribution.old & rd /s /q \"%SystemRoot%\\System32\\catroot2.old\" & ren \"%SystemRoot%\\System32\\catroot2\" catroot2.old & net start cryptsvc & net start bits & net start wuauserv", true, 1),
+    ("Réparer winget", "Réinscrit le Programme d'installation d'applications de Windows si la commande winget ne marche plus.", "powershell -NoProfile -Command \"Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\"", false, 1),
+    ("Resynchroniser l'heure", "Remet l'horloge à l'heure exacte depuis Internet.", "net start w32time & w32tm /resync /force", false, 1),
+    ("Réinitialiser le réseau", "Remet à zéro Winsock et la pile TCP/IP en cas de problème de connexion. Redémarrage nécessaire.", "netsh winsock reset && netsh int ip reset", true, 1),
 ];
 
 /// Applications installables avec winget: (catégorie, nom, identifiant winget).
@@ -596,6 +616,13 @@ enum Msg {
     Health(Vec<disk::Health>),
     Shortcuts(Vec<PathBuf>),
     BenchCpu(f64, f64, f64),
+    Ping(usize, Option<(f64, f64)>),
+    Wifi(Vec<(String, Option<String>)>),
+    Upgrades(Vec<extra::Upgrade>),
+    Services(Vec<extra::Service>),
+    RestorePoints(Vec<(String, String)>),
+    PcInfo(Vec<(String, String)>),
+    Loaded(&'static str),
 }
 
 enum Act {
@@ -624,6 +651,12 @@ enum Act {
     Uninstall(usize),
     Tool(usize),
     Winget(bool),
+    PingTest,
+    Upgrade(Option<String>),
+    Service(String, u32),
+    Kill(u32),
+    Hosts(bool),
+    RestorePoint,
     Task(usize, bool),
     Launch(String, String),
     Analyze(String),
@@ -758,6 +791,21 @@ struct App {
     overlay_checked: Instant,
     /// Raccourci en cours de saisie: 0 = afficher l'overlay, 1 = enregistrer.
     capturing: Option<u8>,
+    /// Onglet choisi dans chaque page (index = Page as usize).
+    sub: [usize; 16],
+    /// Listes en cours de chargement, par nom (« wifi », « services »…).
+    loading: String,
+    ping: Vec<Option<Option<(f64, f64)>>>,
+    wifi: Option<Vec<(String, Option<String>)>>,
+    wifi_shown: Vec<usize>,
+    upgrades: Option<Vec<extra::Upgrade>>,
+    services: Option<Vec<extra::Service>>,
+    svc_q: String,
+    rpoints: Option<Vec<(String, String)>>,
+    pcinfo: Option<Vec<(String, String)>>,
+    hosts_on: Option<bool>,
+    procs_view: Option<(sysinfo::System, Instant)>,
+    proc_sort_ram: bool,
     /// Profil d'overlay en cours d'édition (None = global).
     oprofile: Option<String>,
     hotkey_error: Option<String>,
@@ -930,6 +978,19 @@ impl App {
             overlay_on: false,
             overlay_checked: Instant::now() - Duration::from_secs(10),
             capturing: None,
+            sub: [std::env::var("OPTIRUST_TAB").ok().and_then(|t| t.parse().ok()).unwrap_or(0); 16],
+            loading: String::new(),
+            ping: vec![None; extra::GAME_HOSTS.len()],
+            wifi: None,
+            wifi_shown: vec![],
+            upgrades: None,
+            services: None,
+            svc_q: String::new(),
+            rpoints: None,
+            pcinfo: None,
+            hosts_on: None,
+            procs_view: None,
+            proc_sort_ram: false,
             oprofile: None,
             hotkey_error: None,
             preview_size: vec2(180.0, 160.0),
@@ -1013,6 +1074,14 @@ impl App {
     }
 
     /// Calcul en arrière-plan dont le résultat revient par un message.
+    /// Charge une liste en arrière-plan une seule fois tant que le chargement n'est pas fini.
+    fn lazy(&mut self, key: &'static str, f: impl FnOnce() -> Msg + Send + 'static) {
+        if !self.loading.contains(key) {
+            self.loading += key;
+            self.bg(f);
+        }
+    }
+
     fn bg(&self, f: impl FnOnce() -> Msg + Send + 'static) {
         let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
@@ -1432,6 +1501,66 @@ impl App {
                     }
                 }
             }
+            Act::PingTest => {
+                self.ping = vec![None; extra::GAME_HOSTS.len()];
+                for (i, (_, host)) in extra::GAME_HOSTS.iter().enumerate() {
+                    self.bg(move || Msg::Ping(i, extra::ping(host)));
+                }
+            }
+            Act::Upgrade(id) => {
+                let what = id.clone().unwrap_or_else(|| "toutes les applications".into());
+                self.job(
+                    "Mise à jour des applications",
+                    Box::new(move |reg, out, tx| {
+                        let target = match &id {
+                            Some(i) if extra::winget_id_ok(i) => format!("--id {i} -e"),
+                            Some(_) => return Some("Identifiant invalide.".into()),
+                            None => "--all".into(),
+                        };
+                        let cmd = format!("winget upgrade {target} --silent --accept-source-agreements --accept-package-agreements --disable-interactivity");
+                        let _ = writeln!(out, "{cmd}");
+                        let r = reg.run(&cmd);
+                        let _ = tx.send(Msg::Upgrades(extra::upgrades()));
+                        Some(match r {
+                            Ok(()) => format!("Mise à jour terminée: {what}."),
+                            Err(e) => format!("Mise à jour incomplète ({e}). Voir le Journal."),
+                        })
+                    }),
+                );
+            }
+            Act::Service(name, start) => self.write_job(
+                "Service",
+                Box::new(move |reg, out, tx| {
+                    let r = outcome(apply(reg, &backup_path(), vec![tweaks::service(&name, start)], false, out), "Service modifié (effet au prochain démarrage).");
+                    let _ = tx.send(Msg::Services(extra::services()));
+                    r
+                }),
+            ),
+            Act::Kill(pid) => {
+                let ok = self.procs_view.as_ref().and_then(|(s, _)| s.process(sysinfo::Pid::from_u32(pid))).is_some_and(|p| p.kill());
+                self.notify(if ok { "Programme fermé." } else { "Impossible de fermer ce programme." });
+            }
+            Act::Hosts(on) => {
+                match extra::set_hosts(on) {
+                    Ok(()) => {
+                        self.notify(if on { "Régies publicitaires bloquées." } else { "Blocage retiré du fichier hosts." });
+                        self.bg(|| {
+                            let _ = std::process::Command::new("ipconfig").arg("/flushdns").output();
+                            Msg::Loaded("")
+                        });
+                    }
+                    Err(e) => self.notify(format!("Fichier hosts non modifié: {e}")),
+                }
+                self.hosts_on = None;
+            }
+            Act::RestorePoint => self.job(
+                "Point de restauration",
+                Box::new(|reg, out, tx| {
+                    let ok = restore_point(reg, out);
+                    let _ = tx.send(Msg::RestorePoints(extra::restore_points()));
+                    Some(if ok { "Point de restauration créé.".into() } else { "Point de restauration impossible (Windows en autorise un toutes les 24 h). Voir le Journal.".into() })
+                }),
+            ),
             Act::Winget(install) => {
                 let ids = std::mem::take(&mut self.winget);
                 let verb = if install { "install --accept-package-agreements" } else { "uninstall" };
@@ -1441,7 +1570,7 @@ impl App {
                         let fails: Vec<&str> = ids
                             .iter()
                             .map(String::as_str)
-                            .filter(|id| winget_id_ok(id))
+                            .filter(|id| extra::winget_id_ok(id))
                             .filter(|id| {
                                 let cmd = format!("winget {verb} --id {id} -e --silent --accept-source-agreements");
                                 let _ = writeln!(out, "{cmd}");
@@ -1453,7 +1582,7 @@ impl App {
                 );
             }
             Act::Tool(i) => {
-                let (title, _, cmd, _) = TOOLS[i];
+                let (title, _, cmd, _, _) = TOOLS[i];
                 self.job(
                     title,
                     Box::new(move |reg, out, _| {
@@ -1681,6 +1810,13 @@ impl App {
                 Msg::Apps(st, pr) => {
                     (self.startup, self.programs) = (Some(st), Some(pr));
                 }
+                Msg::Ping(i, v) => self.ping[i] = Some(v),
+                Msg::Wifi(v) => (self.wifi, self.loading) = (Some(v), self.loading.replace("wifi", "")),
+                Msg::Upgrades(v) => (self.upgrades, self.loading) = (Some(v), self.loading.replace("upgrades", "")),
+                Msg::Services(v) => (self.services, self.loading) = (Some(v), self.loading.replace("services", "")),
+                Msg::RestorePoints(v) => (self.rpoints, self.loading) = (Some(v), self.loading.replace("rpoints", "")),
+                Msg::PcInfo(v) => (self.pcinfo, self.loading) = (Some(v), self.loading.replace("pcinfo", "")),
+                Msg::Loaded(k) => self.loading = self.loading.replace(k, ""),
                 Msg::Extra(d, t) => {
                     (self.drivers, self.tasks, self.apps_loading) = (Some(d), Some(t), false);
                 }
@@ -1750,13 +1886,13 @@ impl App {
                     s += "Shift+";
                 }
                 s += key.name();
-                let other = if slot == 0 { &self.ocfg.record_hotkey } else { &self.ocfg.hotkey };
+                let taken = (0..3).filter(|o| *o != slot).any(|o| *self.ocfg.hotkey_slot(o) == s);
                 if !overlay::hotkey_valid(&s) {
                     self.hotkey_error = Some(format!("« {s} » n'est pas utilisable comme raccourci global."));
-                } else if &s == other {
-                    self.hotkey_error = Some(format!("« {s} » est déjà utilisé par l'autre raccourci."));
+                } else if taken {
+                    self.hotkey_error = Some(format!("« {s} » est déjà utilisé par un autre raccourci."));
                 } else {
-                    *(if slot == 0 { &mut self.ocfg.hotkey } else { &mut self.ocfg.record_hotkey }) = s;
+                    *self.ocfg.hotkey_slot(slot) = s;
                     self.hotkey_error = None;
                 }
                 return;
@@ -1902,6 +2038,30 @@ impl App {
         });
     }
 
+    /// Catégories dans l'ordre du catalogue.
+    fn tweak_cats(&self) -> Vec<&'static str> {
+        let mut cats: Vec<&'static str> = vec![];
+        for r in &self.rows {
+            let c = tweaks::category(&r.id);
+            if !cats.contains(&c) {
+                cats.push(c);
+            }
+        }
+        cats
+    }
+
+    /// Onglets de la page Optimisations: « Tout », puis chaque catégorie avec réglages actifs / total.
+    fn tweak_tabs(&self) -> Vec<String> {
+        let count = |c: Option<&str>| {
+            let rows = self.rows.iter().filter(|r| c.is_none_or(|c| tweaks::category(&r.id) == c));
+            let (on, n) = rows.fold((0, 0), |(on, n), r| (on + (r.ok > 0) as usize, n + 1));
+            format!("{on}/{n}")
+        };
+        let mut v = vec![format!("Tout  {}", count(None))];
+        v.extend(self.tweak_cats().into_iter().map(|c| format!("{c}  {}", count(Some(c)))));
+        v
+    }
+
     fn page_tweaks(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
         let p = pal();
         ui.horizontal_wrapped(|ui| {
@@ -1931,12 +2091,10 @@ impl App {
                     Filter::Risky => r.risk >= 3,
                 }
         };
-        let mut cats: Vec<&str> = vec![];
-        for r in &self.rows {
-            let c = tweaks::category(&r.id);
-            if !cats.contains(&c) {
-                cats.push(c);
-            }
+        let mut cats = self.tweak_cats();
+        let tab = self.sub[Page::Tweaks as usize];
+        if q.is_empty() && tab > 0 && tab <= cats.len() {
+            cats = vec![cats[tab - 1]];
         }
         let mut shown = 0;
         for cat in cats {
@@ -2013,6 +2171,8 @@ impl App {
     }
 
     fn page_games(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        let tab = self.sub[Page::Games as usize];
+        if tab == 2 {
         let state = self.nvidia.clone();
         card(ui, |ui| {
             row(
@@ -2035,7 +2195,8 @@ impl App {
                 },
             );
         });
-        ui.add_space(8.0);
+        }
+        if tab == 0 {
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
@@ -2121,7 +2282,9 @@ impl App {
             });
             ui.label(muted("Astuce: clic droit sur le raccourci du jeu > Ouvrir l'emplacement du fichier, puis copiez le chemin de l'exe."));
         });
+        }
 
+        if tab == 1 {
         section(ui, "Mode jeu automatique");
         let p = pal();
         let running = self.overlay_running();
@@ -2201,6 +2364,7 @@ impl App {
                 ui.label(RichText::new("La tâche de fond est arrêtée: le mode jeu ne fonctionnera pas (page Overlay).").size(12.0).color(p.orange));
             }
         });
+        }
     }
 
     fn onboarding(&mut self, ctx: &egui::Context, act: &mut Option<Act>) {
@@ -2733,6 +2897,7 @@ impl App {
     }
 
     fn page_overlay(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        let tab = self.sub[Page::Overlay as usize];
         let p = pal();
         let running = self.overlay_running();
         let full = ui.available_width();
@@ -2741,6 +2906,7 @@ impl App {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(left_w);
+                if tab == 0 {
                 card(ui, |ui| {
                     row(
                         ui,
@@ -2759,6 +2925,7 @@ impl App {
                     for (slot, title, sub) in [
                         (0u8, "Raccourci afficher / masquer", "Fonctionne même quand le jeu a le focus."),
                         (1, "Raccourci enregistrer une session", "Pastille rouge pendant l'enregistrement."),
+                        (2, "Raccourci boost", "Libère la mémoire en attente en jeu, sans ouvrir optirust."),
                     ] {
                         separator(ui);
                         ui.horizontal(|ui| {
@@ -2779,7 +2946,7 @@ impl App {
                                         self.capturing = Some(slot);
                                         self.hotkey_error = None;
                                     }
-                                    let keys = if slot == 0 { &self.ocfg.hotkey } else { &self.ocfg.record_hotkey };
+                                    let keys = self.ocfg.hotkey_slot(slot).clone();
                                     for k in keys.split('+').collect::<Vec<_>>().iter().rev() {
                                         keycap(ui, k);
                                     }
@@ -2830,7 +2997,9 @@ impl App {
                         },
                     );
                 });
+                }
 
+                if tab == 3 {
                 section(ui, "Lecture en cours (Spotify, navigateur…)");
                 card(ui, |ui| {
                     row(
@@ -2864,7 +3033,9 @@ impl App {
                         });
                     });
                 });
+                }
 
+                if tab == 1 || tab == 2 {
                 section(ui, "Profil");
                 card(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -2907,11 +3078,14 @@ impl App {
                         Some(k) => format!("Réglages ci-dessous utilisés quand {k} est au premier plan."),
                     }));
                 });
+                }
                 let oc = match self.oprofile.as_ref().filter(|k| self.ocfg.games.contains_key(*k)) {
                     Some(k) => self.ocfg.games.get_mut(k).expect("profil vérifié"),
                     None => &mut self.ocfg,
                 };
-                if let Some(k) = &self.oprofile {
+                if (tab == 1 || tab == 2)
+                    && let Some(k) = &self.oprofile
+                {
                     section(ui, &format!("Mode jeu pour {}", k.trim_end_matches(".exe")));
                     card(ui, |ui| {
                         for (n, (title, v)) in [("Priorité haute", &mut oc.boost), ("Libérer la mémoire en attente", &mut oc.purge_standby)].into_iter().enumerate() {
@@ -2929,6 +3103,7 @@ impl App {
                     });
                 }
 
+                if tab == 1 {
                 section(ui, "Position");
                 card(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -3014,7 +3189,9 @@ impl App {
                         );
                     }
                 });
+                }
 
+                if tab == 2 {
                 section(ui, "Mesures affichées");
                 card(ui, |ui| {
                     let n = oc.metrics.len();
@@ -3048,9 +3225,12 @@ impl App {
                         oc.metrics.swap(a, b);
                     }
                 });
+                }
+                if tab == 0 {
                 ui.add_space(10.0);
                 if pill(ui, "Réinitialiser l'overlay", Kind::Glass).clicked() {
                     oc.reset_look();
+                }
                 }
                 preview = oc.clone();
             });
@@ -3097,10 +3277,12 @@ impl App {
     }
 
     fn page_network(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        let tab = self.sub[Page::Network as usize];
         let p = pal();
         let active = |ip: &str| self.backup.keys().any(|k| k.starts_with("DNS-01|cmd|") && k.contains(&format!("'{ip}'")));
         let best = self.dns.iter().enumerate().filter_map(|(i, v)| v.flatten().map(|ms| (i, ms))).min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0);
         let max = self.dns.iter().filter_map(|v| v.flatten()).fold(1.0_f64, f64::max);
+        if tab == 0 {
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
@@ -3161,9 +3343,11 @@ impl App {
                 },
             );
         });
+        }
+        if tab == 2 {
         section(ui, "Profil de connexion");
         card(ui, |ui| {
-            for (i, (title, sub, _, _)) in TOOLS.iter().enumerate().filter(|(_, t)| t.0 == NET_GAME || t.0 == NET_DL) {
+            for (i, (title, sub, ..)) in TOOLS.iter().enumerate().filter(|(_, t)| t.4 == 2) {
                 if title == &NET_DL {
                     separator(ui);
                 }
@@ -3181,11 +3365,17 @@ impl App {
                 );
             }
         });
+        }
+        if tab == 0 {
         ui.add_space(6.0);
         ui.label(muted("Les réglages réseau (Nagle, carte réseau, NetBIOS…) sont dans Optimisations > Réseau."));
+        }
+    if tab == 1 { self.net_ping(ui, act); } else if tab == 3 { self.net_wifi(ui); }
     }
 
     fn page_clean(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        let tab = self.sub[Page::Clean as usize];
+        if tab == 0 {
         card(ui, |ui| {
             ui.label(bold("Fichiers temporaires et caches de shaders", 16.0));
             ui.label(muted("Dossiers temporaires de Windows, caches DirectX, NVIDIA et AMD. Les fichiers en cours d'utilisation sont ignorés."));
@@ -3241,6 +3431,8 @@ impl App {
                 }
             });
         });
+        }
+        if tab == 1 {
         section(ui, "Raccourcis cassés");
         card(ui, |ui| {
             row(
@@ -3270,6 +3462,8 @@ impl App {
                 }
             }
         });
+        }
+        if tab == 2 {
         section(ui, "Applications préinstallées");
         card(ui, |ui| {
             ui.label(muted("Suppression pour votre compte uniquement. Réinstallables depuis le Microsoft Store."));
@@ -3295,12 +3489,15 @@ impl App {
                 }));
             }
         });
+        }
     }
 
     fn page_apps(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        let tab = self.sub[Page::Apps as usize];
         if self.startup.is_none() && !self.apps_loading {
             *act = Some(Act::LoadApps);
         }
+        if tab <= 1 || tab == 4 || tab == 5 {
         card(ui, |ui| {
             row(
                 ui,
@@ -3315,7 +3512,9 @@ impl App {
                 },
             );
         });
+        }
 
+        if tab == 0 {
         section(ui, "Démarrage de Windows");
         card(ui, |ui| {
             ui.label(muted("Désactiver un programme l'empêche seulement de se lancer avec Windows, comme dans le Gestionnaire des tâches. Réactivable à tout moment."));
@@ -3341,7 +3540,9 @@ impl App {
                 );
             }
         });
+        }
 
+        if tab == 1 {
         section(ui, "Programmes installés");
         card(ui, |ui| {
             ui.add(egui::TextEdit::singleline(&mut self.prog_filter).hint_text("🔍  Filtrer par nom ou éditeur").desired_width(300.0).margin(vec2(12.0, 8.0)));
@@ -3373,7 +3574,9 @@ impl App {
                 );
             }
         });
+        }
 
+        if tab == 2 {
         section(ui, "Installer des applications");
         card(ui, |ui| {
             ui.label(muted("Téléchargées depuis les sources officielles avec winget, l'installateur de Windows. Cochez puis installez."));
@@ -3406,7 +3609,7 @@ impl App {
                 }
                 ui.add(egui::TextEdit::singleline(&mut self.winget_id).desired_width(220.0).hint_text("Éditeur.Application"));
                 let id = self.winget_id.trim().to_string();
-                if pill(ui, "Ajouter", Kind::Glass).clicked() && winget_id_ok(&id) && !self.winget.contains(&id) {
+                if pill(ui, "Ajouter", Kind::Glass).clicked() && extra::winget_id_ok(&id) && !self.winget.contains(&id) {
                     self.winget.push(id);
                     self.winget_id.clear();
                 }
@@ -3429,11 +3632,13 @@ impl App {
                 });
             });
         });
-        self.page_apps_extra(ui, act);
+        }
+    match tab { 3 => self.apps_upgrades(ui, act), 6 => self.apps_services(ui, act), 4 | 5 => self.page_apps_extra(ui, act, tab), _ => {} }
     }
 
-    fn page_apps_extra(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+    fn page_apps_extra(&mut self, ui: &mut Ui, act: &mut Option<Act>, tab: usize) {
         let p = pal();
+        if tab == 4 {
         section(ui, "Pilotes");
         card(ui, |ui| {
             ui.label(muted("Carte graphique, réseau, son et Bluetooth. Plus de 2 ans: vérifiez s'il existe une version plus récente chez le fabricant."));
@@ -3464,7 +3669,9 @@ impl App {
                 );
             }
         });
+        }
 
+        if tab == 5 {
         section(ui, "Tâches planifiées");
         card(ui, |ui| {
             ui.label(muted("Tâches ajoutées par vos logiciels (mises à jour, lanceurs…). Celles de Windows ne sont pas montrées. Réactivables à tout moment."));
@@ -3484,6 +3691,7 @@ impl App {
                 );
             }
         });
+        }
     }
 
     /// Contrôleur de disque: disques, analyse, navigation dans les dossiers, extensions et types.
@@ -3669,11 +3877,15 @@ impl App {
     }
 
     fn page_disk(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        let tab = self.sub[Page::Disk as usize];
         let p = pal();
         let scanning = self.scanning.is_some();
         let size = |b: u64| if b >= 1 << 30 { format!("{:.1} Go", b as f64 / (1u64 << 30) as f64) } else { format!("{:.0} Mo", b as f64 / (1u64 << 20) as f64) };
+        if tab == 0 {
         self.disk_space(ui, act);
+        }
 
+        if tab == 1 {
         section(ui, "Fichiers en double");
         card(ui, |ui| {
             row(
@@ -3717,7 +3929,9 @@ impl App {
                 }));
             }
         });
+        }
 
+        if tab == 2 {
         section(ui, "Santé des disques");
         card(ui, |ui| {
             let Some(list) = &self.health else {
@@ -3757,46 +3971,36 @@ impl App {
                 );
             }
         });
+        }
     }
 
     fn page_tools(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
-        card(ui, |ui| {
-            for (i, (title, sub, _, confirm)) in TOOLS.iter().enumerate() {
-                if i > 0 {
-                    separator(ui);
-                }
-                row(
-                    ui,
-                    title,
-                    |ui| {
-                        ui.label(muted(*sub));
-                    },
-                    |ui| {
-                        if pill(ui, "Lancer", Kind::Glass).clicked() {
-                            *act = Some(if *confirm {
-                                Act::Confirm(Confirm { title: format!("{title} ?"), body: (*sub).into(), danger: false, then: Box::new(Act::Tool(i)) })
-                            } else {
-                                Act::Tool(i)
-                            });
+        match self.sub[Page::Tools as usize] {
+            0 => tool_list(ui, act, 0),
+            1 => tool_list(ui, act, 1),
+            2 => self.pc_card(ui),
+            3 => self.hosts_card(ui, act),
+            _ => {
+                card(ui, |ui| {
+                    ui.label(muted("Ouvre directement les anciens panneaux de configuration de Windows."));
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for (name, cmd) in PANELS {
+                            if chip(ui, name, false) {
+                                open_panel(cmd);
+                            }
                         }
-                    },
-                );
+                    });
+                });
             }
-        });
-        ui.label(muted("Le détail de chaque outil est écrit dans le Journal."));
-        section(ui, "Panneaux de Windows");
-        card(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (name, cmd) in PANELS {
-                    if chip(ui, name, false) {
-                        open_panel(cmd);
-                    }
-                }
-            });
-        });
+        }
     }
 
-    fn page_monitor(&mut self, ui: &mut Ui) {
+    fn page_monitor(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        if self.sub[Page::Monitor as usize] == 1 {
+            return self.monitor_procs(ui, act);
+        }
+        self.procs_view = None; // arrête la lecture des processus hors de l'onglet
         let p = pal();
         let (mon, last) = self.mon.get_or_insert_with(|| (perf::Monitor::named("optirust-moniteur"), Instant::now() - Duration::from_secs(2)));
         if last.elapsed() >= Duration::from_secs(1) {
@@ -3855,7 +4059,9 @@ impl App {
     }
 
     fn page_backups(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        let tab = self.sub[Page::Backups as usize];
         let ids = backup_ids(&self.backup);
+        if tab == 0 {
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
@@ -3897,12 +4103,8 @@ impl App {
                 }
             });
         }
-        section(ui, "Point de restauration Windows");
-        card(ui, |ui| {
-            ui.label(muted(
-                "En cas de problème au démarrage: Paramètres > Système > Récupération > Démarrage avancé > Dépannage > Restauration du système, puis choisissez le point « optirust ».",
-            ));
-        });
+        }
+    match tab { 1 => self.backup_points(ui, act), 2 => tool_list(ui, act, 3), _ => {} }
     }
 
     fn page_log(&mut self, ui: &mut Ui) {
@@ -3918,6 +4120,329 @@ impl App {
             });
         });
     }
+}
+
+// ---------- Onglets ajoutés en 0.9 ----------
+impl App {
+    fn net_ping(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        let p = pal();
+        let max = self.ping.iter().filter_map(|v| v.flatten()).map(|x| x.0).fold(1.0_f64, f64::max);
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(bold("Latence vers les services de jeu", 16.0));
+                    ui.label(muted("Temps de connexion depuis ce PC (meilleur de 5) et gigue. Au-delà de 60 ms ou 10 ms de gigue, la connexion est en cause."));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if pill(ui, "Lancer le test", Kind::Primary).clicked() {
+                        *act = Some(Act::PingTest);
+                    }
+                });
+            });
+            for (i, (name, _)) in extra::GAME_HOSTS.iter().enumerate() {
+                separator(ui);
+                ui.horizontal(|ui| {
+                    ui.set_min_height(36.0);
+                    fixed(ui, 130.0, RichText::new(*name).size(14.0));
+                    let (rect, _) = ui.allocate_exact_size(vec2(220.0, 8.0), Sense::hover());
+                    ui.painter().rect_filled(rect, 4.0, p.track);
+                    let txt = match self.ping[i] {
+                        Some(Some((ms, jit))) => {
+                            let c = if ms < 30.0 { p.green } else if ms < 60.0 { p.orange } else { p.red };
+                            ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2((rect.width() * (ms / max) as f32).max(8.0), 8.0)), 4.0, c);
+                            format!("{ms:.0} ms · gigue {jit:.1} ms")
+                        }
+                        Some(None) => "injoignable".into(),
+                        None => "—".into(),
+                    };
+                    ui.label(RichText::new(txt).size(13.0));
+                });
+            }
+        });
+    }
+
+    fn net_wifi(&mut self, ui: &mut Ui) {
+        if self.wifi.is_none() {
+            self.lazy("wifi", || Msg::Wifi(extra::wifi()));
+        }
+        card(ui, |ui| {
+            ui.label(muted("Réseaux Wi-Fi enregistrés sur ce PC et leur mot de passe, pour connecter un autre appareil."));
+            let list = self.wifi.clone().unwrap_or_default();
+            if list.is_empty() {
+                ui.label(muted(if self.loading.contains("wifi") { "Lecture…" } else { "Aucun réseau Wi-Fi enregistré." }));
+            }
+            for (i, (name, key)) in list.iter().enumerate() {
+                separator(ui);
+                let shown = self.wifi_shown.contains(&i);
+                row(
+                    ui,
+                    name,
+                    |ui| {
+                        ui.label(match key {
+                            None => muted("Réseau ouvert ou mot de passe illisible"),
+                            Some(k) if shown => RichText::new(k).monospace(),
+                            Some(_) => muted("••••••••"),
+                        });
+                    },
+                    |ui| {
+                        if let Some(k) = key {
+                            if pill(ui, "Copier", Kind::Glass).clicked() {
+                                ui.ctx().copy_text(k.clone());
+                                self.notify(format!("Mot de passe de {name} copié."));
+                            }
+                            if pill(ui, if shown { "Masquer" } else { "Afficher" }, Kind::Glass).clicked() {
+                                if shown { self.wifi_shown.retain(|x| *x != i) } else { self.wifi_shown.push(i) }
+                            }
+                        }
+                    },
+                );
+            }
+        });
+    }
+
+    fn apps_upgrades(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        if self.upgrades.is_none() {
+            self.lazy("upgrades", || Msg::Upgrades(extra::upgrades()));
+        }
+        let list = self.upgrades.clone().unwrap_or_default();
+        card(ui, |ui| {
+            row(
+                ui,
+                "Mises à jour des applications",
+                |ui| {
+                    ui.label(muted(if self.loading.contains("upgrades") {
+                        "Recherche avec winget…".to_string()
+                    } else {
+                        format!("{} mise(s) à jour disponible(s). Des logiciels à jour corrigent aussi des failles de sécurité.", list.len())
+                    }));
+                },
+                |ui| {
+                    if !list.is_empty() && pill(ui, "Tout mettre à jour", Kind::Primary).clicked() {
+                        *act = Some(Act::Upgrade(None));
+                    }
+                    if pill(ui, "Actualiser", Kind::Glass).clicked() {
+                        self.upgrades = None;
+                    }
+                },
+            );
+            for u in &list {
+                separator(ui);
+                row(
+                    ui,
+                    &u.name,
+                    |ui| {
+                        ui.label(muted(format!("{} · {} → {}", u.id, u.current, u.available)));
+                    },
+                    |ui| {
+                        if pill(ui, "Mettre à jour", Kind::Glass).clicked() {
+                            *act = Some(Act::Upgrade(Some(u.id.clone())));
+                        }
+                    },
+                );
+            }
+        });
+    }
+
+    fn apps_services(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        let p = pal();
+        if self.services.is_none() {
+            self.lazy("services", || Msg::Services(extra::services()));
+        }
+        let changed: Vec<String> = backup_ids(&self.backup).into_iter().map(|x| x.0).filter(|i| i.starts_with("SRV-")).collect();
+        card(ui, |ui| {
+            ui.label(muted("Type de démarrage de chaque service. Les services essentiels de Windows (sécurité, mises à jour, réseau, son…) sont verrouillés. Chaque changement s'annule avec « Rétablir »."));
+            ui.add_space(4.0);
+            ui.add(egui::TextEdit::singleline(&mut self.svc_q).hint_text("🔍  Filtrer les services").desired_width(280.0));
+            let q = self.svc_q.to_lowercase();
+            let list = self.services.clone().unwrap_or_default();
+            if list.is_empty() {
+                ui.label(muted(if self.loading.contains("services") { "Lecture des services…" } else { "Aucun service trouvé." }));
+            }
+            for sv in list.iter().filter(|s| q.is_empty() || s.display.to_lowercase().contains(&q) || s.name.to_lowercase().contains(&q)).take(80) {
+                separator(ui);
+                let locked = extra::protected(sv);
+                let id = format!("SRV-{}", sv.name);
+                row(
+                    ui,
+                    &sv.display,
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(muted(&sv.name));
+                            ui.label(RichText::new(if sv.running { "en cours" } else { "arrêté" }).size(12.0).color(if sv.running { p.green } else { p.text2 }));
+                            if locked {
+                                ui.label(muted("🔒 verrouillé"));
+                            }
+                        });
+                    },
+                    |ui| {
+                        if changed.contains(&id) && pill(ui, "Rétablir", Kind::Glass).clicked() {
+                            *act = Some(Act::Restore(vec![id.clone()]));
+                        }
+                        ui.add_enabled_ui(!locked, |ui| {
+                            for (start, label) in [(4, "Désactivé"), (3, "Manuel"), (2, "Auto")] {
+                                if chip(ui, label, sv.start == start) && sv.start != start {
+                                    *act = Some(Act::Service(sv.name.clone(), start));
+                                }
+                            }
+                        });
+                    },
+                );
+            }
+        });
+    }
+
+    fn monitor_procs(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        if self.procs_view.is_none() {
+            let Ok(sys) = sysinfo::System::new() else {
+                card(ui, |ui| ui.label(muted("Liste des processus indisponible.")));
+                return;
+            };
+            self.procs_view = Some((sys, Instant::now() - Duration::from_secs(5)));
+        }
+        let Some((sys, at)) = &mut self.procs_view else { return };
+        if at.elapsed() >= Duration::from_secs(2) {
+            *at = Instant::now();
+            sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        }
+        ui.ctx().request_repaint_after(Duration::from_secs(2));
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f32;
+        let mut list: Vec<(u32, String, f32, u64)> =
+            sys.processes().values().map(|p| (p.pid().as_u32(), p.name().to_string_lossy().into_owned(), p.cpu_usage() / cores, p.memory())).collect();
+        if self.proc_sort_ram { list.sort_by_key(|p| std::cmp::Reverse(p.3)) } else { list.sort_by(|a, b| b.2.total_cmp(&a.2)) }
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(muted("Trier par"));
+                if chip(ui, "Processeur", !self.proc_sort_ram) {
+                    self.proc_sort_ram = false;
+                }
+                if chip(ui, "Mémoire", self.proc_sort_ram) {
+                    self.proc_sort_ram = true;
+                }
+            });
+            for (pid, name, cpu, mem) in list.into_iter().take(25) {
+                separator(ui);
+                ui.horizontal(|ui| {
+                    ui.set_min_height(30.0);
+                    fixed(ui, 260.0, RichText::new(&name).size(13.5));
+                    fixed(ui, 90.0, muted(format!("{cpu:.1} %")));
+                    fixed(ui, 110.0, muted(human(mem)));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !critical_process(&name, pid) && pill(ui, "Fermer", Kind::Glass).clicked() {
+                            *act = Some(Act::Confirm(Confirm {
+                                title: format!("Fermer {name} ?"),
+                                body: "Le programme est arrêté immédiatement: le travail non enregistré est perdu.".into(),
+                                danger: true,
+                                then: Box::new(Act::Kill(pid)),
+                            }));
+                        }
+                    });
+                });
+            }
+        });
+    }
+
+    fn pc_card(&mut self, ui: &mut Ui) {
+        if self.pcinfo.is_none() {
+            self.lazy("pcinfo", || Msg::PcInfo(extra::pc_info()));
+        }
+        let info = self.pcinfo.clone().unwrap_or_default();
+        card(ui, |ui| {
+            row(
+                ui,
+                "Fiche du PC",
+                |ui| {
+                    ui.label(muted(if info.is_empty() { "Lecture du matériel…" } else { "À copier pour un forum, un vendeur ou le service après-vente." }));
+                },
+                |ui| {
+                    if !info.is_empty() && pill(ui, "Copier", Kind::Primary).clicked() {
+                        let text: String = info.iter().map(|(k, v)| format!("{}: {v}\n", k.trim())).collect();
+                        ui.ctx().copy_text(text);
+                        self.notify("Fiche du PC copiée.");
+                    }
+                },
+            );
+            for (k, v) in &info {
+                separator(ui);
+                ui.horizontal(|ui| {
+                    ui.set_min_height(28.0);
+                    fixed(ui, 160.0, muted(k.as_str()));
+                    ui.label(RichText::new(v).size(13.5));
+                });
+            }
+        });
+    }
+
+    fn hosts_card(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        let on = *self.hosts_on.get_or_insert_with(extra::hosts_blocked);
+        card(ui, |ui| {
+            row(
+                ui,
+                "Bloquer les régies publicitaires",
+                |ui| {
+                    ui.label(muted(format!(
+                        "Ajoute {} régies et traceurs au fichier hosts de Windows: valable pour tous les navigateurs et applications. Certains liens « sponsorisés » ne s'ouvriront plus. Désactiver retire uniquement ces lignes.",
+                        extra::AD_HOSTS.len()
+                    )));
+                },
+                |ui| {
+                    if toggle(ui, on).clicked() {
+                        *act = Some(Act::Hosts(!on));
+                    }
+                },
+            );
+            separator(ui);
+            ui.label(muted(format!("Fichier: {} (copie d'origine: hosts.optirust.bak)", extra::hosts_path().display())));
+        });
+    }
+
+    fn backup_points(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        if self.rpoints.is_none() {
+            self.lazy("rpoints", || Msg::RestorePoints(extra::restore_points()));
+        }
+        let list = self.rpoints.clone().unwrap_or_default();
+        card(ui, |ui| {
+            row(
+                ui,
+                "Points de restauration Windows",
+                |ui| {
+                    ui.label(muted("Un point de restauration remet Windows (registre, pilotes, programmes) dans un état précédent. Vos fichiers ne sont pas touchés."));
+                },
+                |ui| {
+                    if pill(ui, "Restaurer…", Kind::Glass).clicked() {
+                        open_panel("rstrui.exe");
+                    }
+                    if pill(ui, "Créer", Kind::Primary).clicked() {
+                        *act = Some(Act::RestorePoint);
+                    }
+                },
+            );
+            if list.is_empty() {
+                separator(ui);
+                ui.label(muted(if self.loading.contains("rpoints") { "Lecture…" } else { "Aucun point de restauration (protection du système peut-être désactivée)." }));
+            }
+            for (d, t) in &list {
+                separator(ui);
+                ui.horizontal(|ui| {
+                    ui.set_min_height(28.0);
+                    fixed(ui, 150.0, muted(t.as_str()));
+                    ui.label(d);
+                });
+            }
+            separator(ui);
+            ui.label(muted(
+                "En cas de problème au démarrage: Paramètres > Système > Récupération > Démarrage avancé > Dépannage > Restauration du système.",
+            ));
+        });
+    }
+}
+
+/// Processus qu'on ne propose jamais de fermer (Windows planterait ou se déconnecterait).
+fn critical_process(name: &str, pid: u32) -> bool {
+    const SYS: &[&str] = &[
+        "system", "registry", "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe", "svchost.exe",
+        "dwm.exe", "fontdrvhost.exe", "memory compression", "secure system", "lsaiso.exe", "msmpeng.exe", "optirust-gui.exe",
+    ];
+    pid <= 4 || SYS.contains(&name.to_lowercase().as_str())
 }
 
 impl eframe::App for App {
@@ -3978,8 +4503,13 @@ impl eframe::App for App {
                     ui.add_space(10.0);
                     let nav_h = ui.available_height() - 80.0;
                     egui::ScrollArea::vertical().max_height(nav_h).show(ui, |ui| for (n, (pg, icon, label, _)) in PAGES.iter().enumerate() {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        if let Some((_, g)) = GROUPS.iter().find(|g| g.0 == n) {
+                            ui.add_space(8.0);
+                            ui.label(RichText::new(*g).size(10.5).color(p.text2).extra_letter_spacing(0.8));
+                        }
                         let selected = self.page == *pg;
-                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 33.0), Sense::click());
+                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
                         if selected {
                             paint_glass(ui, r, 18.0, p.glass_hi, p.hl);
                         } else if resp.hovered() {
@@ -4025,7 +4555,24 @@ impl eframe::App for App {
                 });
             });
             ui.add_space(6.0);
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            let tabs: Vec<String> = if self.page == Page::Tweaks {
+                if self.search.is_empty() { self.tweak_tabs() } else { vec![] }
+            } else {
+                page_tabs(self.page).iter().map(|t| t.to_string()).collect()
+            };
+            if !tabs.is_empty() {
+                let cur = &mut self.sub[self.page as usize];
+                *cur = (*cur).min(tabs.len() - 1);
+                ui.horizontal_wrapped(|ui| {
+                    for (i, t) in tabs.iter().enumerate() {
+                        if chip(ui, t, *cur == i) {
+                            *cur = i;
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+            }
+            egui::ScrollArea::vertical().id_salt((self.page as usize, self.sub[self.page as usize])).auto_shrink(false).show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(1100.0));
                 ui.add_space(4.0);
                 ui.add_enabled_ui(self.busy.is_none(), |ui| match self.page {
@@ -4042,7 +4589,7 @@ impl eframe::App for App {
                     Page::Apps => self.page_apps(ui, &mut act),
                     Page::Disk => self.page_disk(ui, &mut act),
                     Page::Tools => self.page_tools(ui, &mut act),
-                    Page::Monitor => self.page_monitor(ui),
+                    Page::Monitor => self.page_monitor(ui, &mut act),
                     Page::Settings => self.page_settings(ui, &mut act),
                 });
                 ui.add_space(70.0);
@@ -4223,9 +4770,32 @@ fn open_path(p: &str) {
     open_url(p);
 }
 
-/// L'identifiant part dans une ligne de commande: lettres, chiffres, point, tiret, plus et soulignement seulement.
-fn winget_id_ok(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || ".-_+".contains(c))
+/// Liste des outils d'un groupe (voir TOOLS), avec confirmation si demandée.
+fn tool_list(ui: &mut Ui, act: &mut Option<Act>, group: u8) {
+    card(ui, |ui| {
+        for (n, (i, (title, sub, _, confirm, _))) in TOOLS.iter().enumerate().filter(|(_, t)| t.4 == group).enumerate() {
+            if n > 0 {
+                separator(ui);
+            }
+            row(
+                ui,
+                title,
+                |ui| {
+                    ui.label(muted(*sub));
+                },
+                |ui| {
+                    if pill(ui, "Lancer", Kind::Glass).clicked() {
+                        *act = Some(if *confirm {
+                            Act::Confirm(Confirm { title: format!("{title} ?"), body: (*sub).into(), danger: false, then: Box::new(Act::Tool(i)) })
+                        } else {
+                            Act::Tool(i)
+                        });
+                    }
+                },
+            );
+        }
+    });
+    ui.label(muted("Le détail de chaque outil est écrit dans le Journal."));
 }
 
 fn open_panel(cmd: &str) {
@@ -4284,10 +4854,10 @@ fn gui() -> eframe::Result {
 mod winget_tests {
     #[test]
     fn winget_id_rejects_shell() {
-        assert!(super::winget_id_ok("Notepad++.Notepad++") && super::winget_id_ok("9NKSQGP7F2NH"));
+        assert!(optirust::extra::winget_id_ok("Notepad++.Notepad++") && optirust::extra::winget_id_ok("9NKSQGP7F2NH"));
         for bad in ["", "a b", "a&calc", "x|y", "a\"b", "a;b"] {
-            assert!(!super::winget_id_ok(bad), "{bad}");
+            assert!(!optirust::extra::winget_id_ok(bad), "{bad}");
         }
-        assert!(super::WINGET.iter().all(|w| super::winget_id_ok(w.2)));
+        assert!(super::WINGET.iter().all(|w| optirust::extra::winget_id_ok(w.2)));
     }
 }
