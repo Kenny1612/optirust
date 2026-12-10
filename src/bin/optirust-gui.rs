@@ -500,7 +500,8 @@ enum Msg {
     CleanSched(bool),
     Apps(Vec<apps::StartupItem>, Vec<apps::Program>),
     Extra(Vec<apps::Driver>, Vec<apps::Task>),
-    Disk(disk::Analysis),
+    Disk(disk::Scan),
+    Drives(Vec<disk::Drive>),
     Dups(Vec<(u64, Vec<PathBuf>)>),
     Health(Vec<disk::Health>),
     Shortcuts(Vec<PathBuf>),
@@ -534,7 +535,8 @@ enum Act {
     Tool(usize),
     Task(usize, bool),
     Launch(String, String),
-    Analyze,
+    Analyze(String),
+    Nav(usize),
     FindDups,
     StopScan,
     Health,
@@ -692,7 +694,14 @@ struct App {
     drivers: Option<Vec<apps::Driver>>,
     tasks: Option<Vec<apps::Task>>,
     disk_root: String,
-    disk_scan: Option<disk::Analysis>,
+    disk_scan: Option<disk::Scan>,
+    drives: Option<Vec<disk::Drive>>,
+    /// Analyse de disque en cours (compteurs et arrêt).
+    disk_prog: Option<Arc<disk::Progress>>,
+    /// Dossier affiché, onglet (0 dossiers, 1 extensions, 2+ types) et fichiers directs du dossier.
+    disk_cur: usize,
+    disk_tab: usize,
+    disk_files: Vec<disk::Entry>,
     /// Analyse ou recherche de doublons en cours (arrêtable).
     scanning: Option<Arc<AtomicBool>>,
     /// Groupes de doublons, avec la case « à supprimer » de chaque fichier.
@@ -853,6 +862,11 @@ impl App {
             tasks: None,
             disk_root: std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_else(|_| "C:\\".into()),
             disk_scan: None,
+            drives: None,
+            disk_prog: None,
+            disk_cur: 0,
+            disk_tab: 0,
+            disk_files: vec![],
             scanning: None,
             dups: None,
             health: None,
@@ -1375,10 +1389,16 @@ impl App {
                     Err(e) => self.notify(format!("{name}: {e}")),
                 }
             }
-            Act::Analyze => {
-                let (root, stop) = (PathBuf::from(self.disk_root.trim().trim_matches('"')), Arc::new(AtomicBool::new(false)));
-                self.scanning = Some(stop.clone());
-                self.bg(move || Msg::Disk(disk::analyze(&root, &stop)));
+            Act::Analyze(root) => {
+                let (root, prog) = (PathBuf::from(root.trim().trim_matches('"')), Arc::new(disk::Progress::default()));
+                (self.disk_prog, self.disk_scan) = (Some(prog.clone()), None);
+                self.bg(move || Msg::Disk(disk::scan(&root, &prog)));
+            }
+            Act::Nav(i) => {
+                if let Some(sc) = &self.disk_scan {
+                    self.disk_cur = i;
+                    self.disk_files = disk::files_in(&sc.path(i));
+                }
             }
             Act::FindDups => {
                 let stop = Arc::new(AtomicBool::new(false));
@@ -1390,6 +1410,9 @@ impl App {
             Act::StopScan => {
                 if let Some(s) = &self.scanning {
                     s.store(true, Ordering::Relaxed);
+                }
+                if let Some(p) = &self.disk_prog {
+                    p.stop.store(true, Ordering::Relaxed);
                 }
             }
             Act::Health => {
@@ -1546,7 +1569,11 @@ impl App {
                 Msg::Extra(d, t) => {
                     (self.drivers, self.tasks, self.apps_loading) = (Some(d), Some(t), false);
                 }
-                Msg::Disk(a) => (self.disk_scan, self.scanning) = (Some(a), None),
+                Msg::Disk(sc) => {
+                    (self.disk_cur, self.disk_files, self.disk_prog) = (0, disk::files_in(&sc.root), None);
+                    self.disk_scan = Some(sc);
+                }
+                Msg::Drives(d) => self.drives = Some(d),
                 Msg::Dups(g) => {
                     // Par groupe: on garde le premier fichier, les copies sont cochées.
                     self.dups = Some(g.into_iter().map(|(s, v)| (s, v.into_iter().enumerate().map(|(i, p)| (p, i > 0)).collect())).collect());
@@ -3233,62 +3260,166 @@ impl App {
         });
     }
 
-    fn page_disk(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+    /// Contrôleur de disque: disques, analyse, navigation dans les dossiers, extensions et types.
+    fn disk_space(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
         let p = pal();
-        let scanning = self.scanning.is_some();
-        let size = |b: u64| if b >= 1 << 30 { format!("{:.1} Go", b as f64 / (1u64 << 30) as f64) } else { format!("{:.0} Mo", b as f64 / (1u64 << 20) as f64) };
-        section(ui, "Ce qui prend de la place");
+        if self.drives.is_none() {
+            self.drives = Some(vec![]);
+            self.bg(|| Msg::Drives(disk::drives()));
+        }
+        let busy = self.disk_prog.is_some();
+        section(ui, "Contrôleur de disque");
         card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.disk_root).desired_width(ui.available_width() - 250.0).margin(vec2(12.0, 8.0)));
-                if scanning {
-                    if pill(ui, "Arrêter", Kind::Glass).clicked() {
-                        *act = Some(Act::StopScan);
-                    }
-                    ui.spinner();
-                } else {
-                    for (label, root) in [("C:", "C:\\".to_string())] {
-                        if pill(ui, label, Kind::Glass).on_hover_text("Tout le disque C:").clicked() {
-                            self.disk_root = root;
-                            *act = Some(Act::Analyze);
+            for d in self.drives.as_deref().unwrap_or_default() {
+                let used = d.total.saturating_sub(d.free);
+                let frac = if d.total > 0 { used as f32 / d.total as f32 } else { 0.0 };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("💽").size(20.0));
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(bold(format!("{} ({})", d.label, d.root.trim_end_matches('\\')), 14.5));
+                        ui.label(muted(format!("{} libres sur {} · {}", human(d.free), human(d.total), d.fs)));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !busy && pill(ui, "Analyser", Kind::Primary).clicked() {
+                            *act = Some(Act::Analyze(d.root.clone()));
                         }
-                    }
-                    if pill(ui, "Analyser", Kind::Primary).clicked() {
-                        *act = Some(Act::Analyze);
-                    }
+                        ui.label(RichText::new(format!("{:.0} %", frac * 100.0)).size(13.0));
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().min(320.0) - 10.0, 10.0), Sense::hover());
+                        ui.painter().rect_filled(r, 5.0, p.track);
+                        let c = if frac > 0.9 { p.red } else if frac > 0.75 { p.orange } else { p.accent };
+                        ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * frac, r.height())), 5.0, c);
+                    });
+                });
+                separator(ui);
+            }
+            ui.horizontal(|ui| {
+                ui.label("Un dossier");
+                ui.add(egui::TextEdit::singleline(&mut self.disk_root).desired_width(ui.available_width() - 120.0).margin(vec2(12.0, 8.0)));
+                if !busy && pill(ui, "Analyser", Kind::Glass).clicked() {
+                    *act = Some(Act::Analyze(self.disk_root.clone()));
                 }
             });
-            let Some(a) = &self.disk_scan else {
-                ui.label(muted("Dossier personnel par défaut. Rien n'est supprimé: ouvrez un dossier pour faire le tri vous-même."));
-                return;
-            };
-            ui.add_space(6.0);
-            ui.label(bold(format!("{} au total", size(a.total)), 15.0));
-            for e in a.children.iter().take(15) {
-                separator(ui);
+        });
+
+        if let Some(prog) = &self.disk_prog {
+            card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let name = e.path.file_name().map_or(e.path.display().to_string(), |n| n.to_string_lossy().into_owned());
-                    fixed(ui, 260.0, RichText::new(name).size(13.5));
-                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 190.0, 10.0), Sense::hover());
-                    ui.painter().rect_filled(r, 5.0, p.track);
-                    let frac = if a.total > 0 { e.size as f32 / a.total as f32 } else { 0.0 };
-                    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * frac, r.height())), 5.0, p.accent);
-                    fixed(ui, 80.0, RichText::new(size(e.size)).size(13.0));
-                    if pill(ui, "Ouvrir", Kind::Glass).clicked() {
-                        *act = Some(Act::Open(e.path.display().to_string()));
+                    ui.spinner();
+                    ui.label(bold(
+                        format!("Analyse… {} fichiers · {}", prog.files.load(Ordering::Relaxed), human(prog.bytes.load(Ordering::Relaxed))),
+                        14.5,
+                    ));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if pill(ui, "Arrêter", Kind::Glass).clicked() {
+                            *act = Some(Act::StopScan);
+                        }
+                    });
+                });
+            });
+            ui.ctx().request_repaint_after(Duration::from_millis(200));
+            return;
+        }
+        let Some(sc) = &self.disk_scan else { return };
+        ui.add_space(10.0);
+        let mut tabs = vec!["Dossiers", "Extensions"];
+        tabs.extend(disk::KINDS);
+        segmented(ui, "disk_tab", &mut self.disk_tab, &tabs, 102.0);
+        ui.add_space(8.0);
+        let cur = &sc.nodes[self.disk_cur.min(sc.nodes.len() - 1)];
+        let total = sc.nodes[0].size.max(1);
+        let bar = |ui: &mut Ui, frac: f32, w: f32| {
+            let (r, _) = ui.allocate_exact_size(vec2(w, 9.0), Sense::hover());
+            ui.painter().rect_filled(r, 4.5, p.track);
+            ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(r.width() * frac.clamp(0.0, 1.0), r.height())), 4.5, p.accent);
+        };
+        card(ui, |ui| match self.disk_tab {
+            0 => {
+                ui.horizontal(|ui| {
+                    if self.disk_cur != 0 && pill(ui, "◀ Retour", Kind::Glass).clicked() {
+                        *act = Some(Act::Nav(cur.parent));
                     }
+                    ui.label(bold(sc.path(self.disk_cur).display().to_string(), 14.0));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if pill(ui, "Explorateur", Kind::Glass).clicked() {
+                            *act = Some(Act::Open(sc.path(self.disk_cur).display().to_string()));
+                        }
+                    });
+                });
+                // Sous-dossiers et fichiers mélangés, du plus gros au plus petit.
+                let mut rows: Vec<(String, u64, Option<usize>)> = cur.children.iter().map(|&c| (sc.nodes[c].name.clone(), sc.nodes[c].size, Some(c))).collect();
+                rows.extend(self.disk_files.iter().map(|e| (e.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), e.size, None)));
+                rows.sort_by_key(|r| std::cmp::Reverse(r.1));
+                let here = cur.size.max(1);
+                let w = ui.available_width();
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(w * 0.62);
+                        for (name, size, node) in rows.iter().take(300) {
+                            separator(ui);
+                            ui.horizontal(|ui| {
+                                let icon = if node.is_some() { "📁" } else { "📄" };
+                                let label = egui::Label::new(RichText::new(format!("{icon} {name}")).size(13.5)).truncate().sense(Sense::click());
+                                let r = ui.allocate_ui_with_layout(vec2(w * 0.62 - 250.0, 20.0), Layout::left_to_right(Align::Center), |ui| {
+                                    ui.set_min_width(w * 0.62 - 250.0);
+                                    ui.add(label)
+                                }).inner;
+                                if let Some(n) = node
+                                    && r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Ouvrir ce dossier").clicked()
+                                {
+                                    *act = Some(Act::Nav(*n));
+                                }
+                                fixed(ui, 80.0, RichText::new(human(*size)).size(13.0));
+                                bar(ui, *size as f32 / here as f32, 90.0);
+                                ui.label(muted(format!("{:.0} %", *size as f32 * 100.0 / here as f32)));
+                            });
+                        }
+                    });
+                    ui.add_space(16.0);
+                    ui.vertical(|ui| {
+                        let mut slices: Vec<(String, u64)> = rows.iter().take(8).map(|r| (r.0.clone(), r.1)).collect();
+                        let rest = here.saturating_sub(slices.iter().map(|x| x.1).sum());
+                        if rest > 0 {
+                            slices.push(("Autres".into(), rest));
+                        }
+                        let colors = PIE;
+                        let side = (w * 0.34).min(260.0);
+                        let (r, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+                        pie(ui, r, &slices.iter().enumerate().map(|(i, x)| (x.1 as f32 / here as f32, colors[i % colors.len()])).collect::<Vec<_>>());
+                        ui.add_space(8.0);
+                        for (i, (name, size)) in slices.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                let (sw, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                                ui.painter().rect_filled(sw, 3.0, colors[i % colors.len()]);
+                                ui.add(egui::Label::new(RichText::new(format!("{:.0} %  {name}", *size as f32 * 100.0 / here as f32)).size(12.5)).truncate());
+                            });
+                        }
+                    });
                 });
             }
-            if !a.files.is_empty() {
-                ui.add_space(8.0);
-                ui.label(bold("Plus gros fichiers", 14.5));
-                for e in a.files.iter().take(15) {
+            1 => {
+                for (ext, n, size) in sc.exts.iter().take(100) {
+                    separator(ui);
+                    ui.horizontal(|ui| {
+                        fixed(ui, 200.0, RichText::new(if ext.is_empty() { "(sans extension)".to_string() } else { format!(".{ext}") }).size(13.5));
+                        fixed(ui, 130.0, muted(format!("{n} fichier(s)")));
+                        fixed(ui, 90.0, RichText::new(human(*size)).size(13.0));
+                        bar(ui, *size as f32 / total as f32, 160.0);
+                        ui.label(muted(format!("{:.1} %", *size as f32 * 100.0 / total as f32)));
+                    });
+                }
+            }
+            t => {
+                let k = &sc.kinds[t - 2];
+                ui.label(bold(format!("{} · {} fichier(s) · {}", disk::KINDS[t - 2], k.count, human(k.size)), 14.5));
+                ui.label(muted(format!("Les {} plus gros.", k.top.len())));
+                for e in &k.top {
                     separator(ui);
                     row(
                         ui,
                         &e.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                         |ui| {
-                            ui.label(muted(format!("{} · {}", size(e.size), e.path.parent().map(|d| d.display().to_string()).unwrap_or_default())));
+                            ui.label(muted(format!("{} · {}", human(e.size), e.path.parent().map(|d| d.display().to_string()).unwrap_or_default())));
                         },
                         |ui| {
                             if pill(ui, "Afficher", Kind::Glass).clicked() {
@@ -3299,6 +3430,23 @@ impl App {
                 }
             }
         });
+        let r = &sc.nodes[0];
+        let drive = self.drives.as_deref().unwrap_or_default().iter().find(|d| sc.root.as_os_str().eq_ignore_ascii_case(d.root.as_str()));
+        ui.label(muted(format!(
+            "{} analysés · {} fichiers · {} dossiers{}{}",
+            human(r.size),
+            r.files,
+            r.dirs,
+            drive.map(|d| format!(" · disque: {} utilisés, {} libres", human(d.total - d.free), human(d.free))).unwrap_or_default(),
+            if sc.stopped { " · analyse arrêtée avant la fin" } else { "" }
+        )));
+    }
+
+    fn page_disk(&mut self, ui: &mut Ui, act: &mut Option<Act>) {
+        let p = pal();
+        let scanning = self.scanning.is_some();
+        let size = |b: u64| if b >= 1 << 30 { format!("{:.1} Go", b as f64 / (1u64 << 30) as f64) } else { format!("{:.0} Mo", b as f64 / (1u64 << 20) as f64) };
+        self.disk_space(ui, act);
 
         section(ui, "Fichiers en double");
         card(ui, |ui| {
@@ -3779,6 +3927,51 @@ fn save_png(img: &egui::ColorImage, rect: egui::Rect, path: &std::path::Path) ->
     let mut enc = png::Encoder::new(file, (x1 - x0) as u32, (y1 - y0) as u32);
     enc.set_color(png::ColorType::Rgba);
     enc.write_header().and_then(|mut w| w.write_image_data(&data)).map_err(|e| e.to_string())
+}
+
+/// Taille lisible: Go, Mo, Ko ou octets.
+fn human(b: u64) -> String {
+    match b {
+        b if b >= 1 << 40 => format!("{:.2} To", b as f64 / (1u64 << 40) as f64),
+        b if b >= 1 << 30 => format!("{:.1} Go", b as f64 / (1u64 << 30) as f64),
+        b if b >= 1 << 20 => format!("{:.0} Mo", b as f64 / (1u64 << 20) as f64),
+        b if b >= 1 << 10 => format!("{:.0} Ko", b as f64 / 1024.0),
+        b => format!("{b} o"),
+    }
+}
+
+const PIE: [Color32; 9] = [
+    Color32::from_rgb(10, 132, 255),
+    Color32::from_rgb(255, 55, 95),
+    Color32::from_rgb(175, 82, 222),
+    Color32::from_rgb(255, 159, 10),
+    Color32::from_rgb(48, 209, 88),
+    Color32::from_rgb(90, 200, 250),
+    Color32::from_rgb(255, 214, 10),
+    Color32::from_rgb(100, 210, 255),
+    Color32::from_rgb(142, 142, 147),
+];
+
+/// Camembert: une part par (fraction, couleur), depuis midi dans le sens des aiguilles.
+fn pie(ui: &Ui, rect: Rect, slices: &[(f32, Color32)]) {
+    let (c, r) = (rect.center(), rect.width().min(rect.height()) / 2.0);
+    let mut m = egui::epaint::Mesh::default();
+    let mut a0 = -std::f32::consts::FRAC_PI_2;
+    for (frac, color) in slices {
+        let a1 = a0 + frac * std::f32::consts::TAU;
+        let steps = ((frac * 120.0).ceil() as usize).max(1);
+        let ci = m.vertices.len() as u32;
+        m.colored_vertex(c, *color);
+        for s in 0..=steps {
+            let a = a0 + (a1 - a0) * s as f32 / steps as f32;
+            m.colored_vertex(c + r * vec2(a.cos(), a.sin()), *color);
+        }
+        for s in 0..steps as u32 {
+            m.add_triangle(ci, ci + 1 + s, ci + 2 + s);
+        }
+        a0 = a1;
+    }
+    ui.painter().add(Shape::mesh(m));
 }
 
 /// Ouvre un dossier, ou l'Explorateur sur un fichier sélectionné.

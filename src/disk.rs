@@ -6,7 +6,7 @@ use std::{
     hash::Hasher,
     io::Read,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 #[derive(Clone, Debug)]
@@ -15,13 +15,194 @@ pub struct Entry {
     pub size: u64,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct Analysis {
+// ---------- Disques ----------
+
+#[derive(Clone, Debug)]
+pub struct Drive {
+    /// « C:\ »
+    pub root: String,
+    pub label: String,
     pub total: u64,
-    /// Sous-dossiers et fichiers directs de la racine, du plus gros au plus petit.
-    pub children: Vec<Entry>,
-    /// Les plus gros fichiers de toute l'arborescence.
-    pub files: Vec<Entry>,
+    pub free: u64,
+    pub fs: String,
+}
+
+/// Disques locaux fixes (pas les lecteurs réseau ni USB amovibles).
+pub fn drives() -> Vec<Drive> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::*;
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let text = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())]);
+        // SAFETY: appels Win32 en lecture seule, chaînes terminées par 0, tampons de la taille annoncée.
+        let mask = unsafe { GetLogicalDrives() };
+        (0..26u8)
+            .filter(|i| mask & (1 << i) != 0)
+            .filter_map(|i| {
+                let root = format!("{}:\\", (b'A' + i) as char);
+                let w = wide(&root);
+                if unsafe { GetDriveTypeW(w.as_ptr()) } != 3 {
+                    return None; // 3 = DRIVE_FIXED
+                }
+                let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+                if unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut avail, &mut total, &mut free) } == 0 {
+                    return None;
+                }
+                let (mut name, mut fs) = ([0u16; 261], [0u16; 64]);
+                let ok = unsafe {
+                    GetVolumeInformationW(w.as_ptr(), name.as_mut_ptr(), 261, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), fs.as_mut_ptr(), 64)
+                } != 0;
+                let label = if ok && name[0] != 0 { text(&name) } else { "Disque local".into() };
+                Some(Drive { root, label, total, free, fs: if ok { text(&fs) } else { String::new() } })
+            })
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+        vec![
+            Drive { root: home, label: "Disque local".into(), total: 953 << 30, free: 95 << 30, fs: "NTFS".into() },
+            Drive { root: "/tmp".into(), label: "HDD".into(), total: 465 << 30, free: 388 << 30, fs: "NTFS".into() },
+        ]
+    }
+}
+
+// ---------- Analyse ----------
+
+/// Types de fichiers, comme les onglets d'un analyseur de disque.
+pub const KINDS: [&str; 6] = ["Vidéos", "Musique", "Images", "Documents", "Archives", "Autres"];
+
+pub fn kind(ext: &str) -> usize {
+    match ext {
+        "mp4" | "mkv" | "avi" | "mov" | "wmv" | "webm" | "flv" | "m4v" | "mpg" | "mpeg" | "ts" => 0,
+        "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "wma" | "opus" => 1,
+        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "heic" | "tif" | "tiff" | "raw" | "cr2" | "nef" | "psd" | "svg" | "ico" => 2,
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "odp" | "txt" | "rtf" | "csv" | "md" | "epub" => 3,
+        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "iso" | "cab" | "zst" => 4,
+        _ => 5,
+    }
+}
+
+/// Dossier analysé: taille, nombre de fichiers et sous-dossiers (récursifs).
+#[derive(Clone, Debug, Default)]
+pub struct Node {
+    pub name: String,
+    pub size: u64,
+    pub files: u64,
+    pub dirs: u64,
+    pub parent: usize,
+    pub children: Vec<usize>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct KindStats {
+    pub count: u64,
+    pub size: u64,
+    /// Les plus gros fichiers de ce type.
+    pub top: Vec<Entry>,
+}
+
+/// Résultat d'une analyse: arbre des dossiers (navigation instantanée), extensions, types.
+#[derive(Clone, Debug, Default)]
+pub struct Scan {
+    pub root: PathBuf,
+    /// nodes[0] = racine.
+    pub nodes: Vec<Node>,
+    /// (extension, nombre, taille), du plus gros au plus petit.
+    pub exts: Vec<(String, u64, u64)>,
+    pub kinds: Vec<KindStats>,
+    pub stopped: bool,
+}
+
+impl Scan {
+    pub fn path(&self, mut i: usize) -> PathBuf {
+        let mut parts = vec![];
+        while i != 0 {
+            parts.push(self.nodes[i].name.as_str());
+            i = self.nodes[i].parent;
+        }
+        let mut p = self.root.clone();
+        p.extend(parts.iter().rev());
+        p
+    }
+}
+
+/// Avancement lisible pendant l'analyse, et demande d'arrêt.
+#[derive(Default)]
+pub struct Progress {
+    pub files: AtomicU64,
+    pub bytes: AtomicU64,
+    pub stop: AtomicBool,
+}
+
+const TOP: usize = 200;
+
+fn keep_top(top: &mut Vec<Entry>, path: impl FnOnce() -> PathBuf, size: u64) {
+    if top.len() < TOP || size > top.last().map_or(0, |e| e.size) {
+        let i = top.partition_point(|e| e.size >= size);
+        top.insert(i, Entry { path: path(), size });
+        top.truncate(TOP);
+    }
+}
+
+pub fn scan(root: &Path, p: &Progress) -> Scan {
+    let mut s = Scan { root: root.to_path_buf(), nodes: vec![Node { name: root.display().to_string(), ..Default::default() }], kinds: vec![KindStats::default(); KINDS.len()], ..Default::default() };
+    let mut exts: HashMap<String, (u64, u64)> = HashMap::new();
+    // shortcut: un seul fil de lecture; paralléliser par sous-dossier si l'analyse d'un gros disque est trop lente.
+    visit(&mut s, &mut exts, root, 0, p);
+    s.stopped = p.stop.load(Ordering::Relaxed);
+    s.exts = exts.into_iter().map(|(e, (n, b))| (e, n, b)).collect();
+    s.exts.sort_by_key(|x| std::cmp::Reverse(x.2));
+    s
+}
+
+fn visit(s: &mut Scan, exts: &mut HashMap<String, (u64, u64)>, dir: &Path, idx: usize, p: &Progress) {
+    if p.stop.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_symlink() {
+            continue; // liens et jonctions: pas de double comptage ni de boucle
+        }
+        if ft.is_dir() {
+            let child = s.nodes.len();
+            s.nodes.push(Node { name: e.file_name().to_string_lossy().into_owned(), parent: idx, ..Default::default() });
+            s.nodes[idx].children.push(child);
+            visit(s, exts, &e.path(), child, p);
+            let (size, files, dirs) = (s.nodes[child].size, s.nodes[child].files, s.nodes[child].dirs);
+            let n = &mut s.nodes[idx];
+            (n.size, n.files, n.dirs) = (n.size + size, n.files + files, n.dirs + dirs + 1);
+        } else {
+            let size = e.metadata().map_or(0, |m| m.len());
+            let name = e.file_name();
+            let ext = Path::new(&name).extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let k = &mut s.kinds[kind(&ext)];
+            (k.count, k.size) = (k.count + 1, k.size + size);
+            keep_top(&mut k.top, || e.path(), size);
+            let x = exts.entry(ext).or_default();
+            (x.0, x.1) = (x.0 + 1, x.1 + size);
+            let n = &mut s.nodes[idx];
+            (n.size, n.files) = (n.size + size, n.files + 1);
+            p.files.fetch_add(1, Ordering::Relaxed);
+            p.bytes.fetch_add(size, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Fichiers directs d'un dossier (la vue Dossiers et fichiers les liste avec les sous-dossiers).
+pub fn files_in(dir: &Path) -> Vec<Entry> {
+    let mut v: Vec<Entry> = fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                .map(|e| Entry { path: e.path(), size: e.metadata().map_or(0, |m| m.len()) })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by_key(|e| std::cmp::Reverse(e.size));
+    v
 }
 
 /// Fichiers sous `dir`, sans suivre les liens ni jonctions (pas de double comptage ni de boucle).
@@ -44,43 +225,6 @@ fn walk(dir: &Path, stop: &AtomicBool, f: &mut dyn FnMut(PathBuf, u64)) {
             }
         }
     }
-}
-
-pub fn analyze(root: &Path, stop: &AtomicBool) -> Analysis {
-    let mut a = Analysis::default();
-    let mut files: Vec<Entry> = vec![];
-    let keep = |path: PathBuf, size: u64, files: &mut Vec<Entry>| {
-        // Garde seulement les 30 plus gros: insertion triée, liste courte.
-        if files.len() < 30 || size > files.last().map_or(0, |e| e.size) {
-            let i = files.partition_point(|e| e.size >= size);
-            files.insert(i, Entry { path, size });
-            files.truncate(30);
-        }
-    };
-    let Ok(rd) = fs::read_dir(root) else { return a };
-    for e in rd.flatten() {
-        let Ok(ft) = e.file_type() else { continue };
-        if ft.is_symlink() {
-            continue;
-        }
-        let size = if ft.is_dir() {
-            let mut n = 0;
-            walk(&e.path(), stop, &mut |p, s| {
-                n += s;
-                keep(p, s, &mut files);
-            });
-            n
-        } else {
-            let s = e.metadata().map_or(0, |m| m.len());
-            keep(e.path(), s, &mut files);
-            s
-        };
-        a.total += size;
-        a.children.push(Entry { path: e.path(), size });
-    }
-    a.children.sort_by_key(|e| std::cmp::Reverse(e.size));
-    a.files = files;
-    a
 }
 
 fn content_hash(path: &Path) -> Option<u64> {
@@ -176,11 +320,15 @@ mod tests {
         fs::write(root.join("other.bin"), vec![8u8; 5000]).unwrap();
         fs::write(root.join("small.txt"), "x").unwrap();
         let stop = AtomicBool::new(false);
-        let a = analyze(&root, &stop);
-        assert_eq!(a.total, 15001);
-        assert_eq!(a.children[0].path, root.join("a"));
-        assert_eq!(a.children[0].size, 10000);
-        assert_eq!(a.files.len(), 4);
+        let s = scan(&root, &Progress::default());
+        let r = &s.nodes[0];
+        assert_eq!((r.size, r.files, r.dirs), (15001, 4, 2));
+        let a = r.children[0];
+        assert_eq!((s.nodes[a].size, s.nodes[a].files, s.nodes[a].dirs), (10000, 2, 1));
+        assert_eq!(s.path(s.nodes[a].children[0]), root.join("a").join("b"));
+        assert_eq!(s.kinds[5].count, 3);
+        assert_eq!(s.exts[0], ("bin".to_string(), 3, 15000));
+        assert_eq!(files_in(&root).len(), 2);
         let d = duplicates(std::slice::from_ref(&root), 1000, &stop);
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].1.len(), 2);
