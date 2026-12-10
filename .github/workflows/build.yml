@@ -1,0 +1,82 @@
+# Tests et compilation sur un vrai Windows; publie les exe en artefact,
+# et en release GitHub quand on pousse un tag (ex: git tag v0.2.0 && git push --tags).
+# La version du tag doit correspondre à `version` dans Cargo.toml (mises à jour automatiques).
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      OPTIRUST_REPO: ${{ github.repository }} # active la mise à jour automatique dans les exe
+      # Signature (facultative): certificat de signature de code en base64 + mot de passe,
+      # dans Settings > Secrets > Actions. Sans eux, les exe ne sont pas signés.
+      SIGN_PFX: ${{ secrets.SIGN_PFX }}
+      SIGN_PASSWORD: ${{ secrets.SIGN_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # Le runner est administrateur: les tests Windows (ETW, GPU, ping) tournent pour de vrai.
+      - run: cargo test
+      - run: cargo build --release
+      - name: Test de bout en bout (vrai Windows, VM jetable)
+        working-directory: target/release
+        run: |
+          ./optirust.exe info
+          ./optirust.exe list
+          ./optirust.exe apply --profile competitif --dry-run --no-restore-point
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # Application réelle puis restauration: tout doit revenir.
+          ./optirust.exe apply --level 1 --no-restore-point
+          "apply: code $LASTEXITCODE (des réglages peuvent manquer sur Windows Server)"
+          ./optirust.exe restore
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          ./optirust.exe status
+      - name: L'overlay démarre et reste lancé
+        continue-on-error: true # pas d'OpenGL matériel sur les runners: informatif
+        working-directory: target/release
+        run: |
+          $p = Start-Process ./optirust-gui.exe -ArgumentList '--overlay' -PassThru
+          Start-Sleep 10
+          if ($p.HasExited) { "overlay arrêté, code $($p.ExitCode)"; exit 1 }
+          Stop-Process $p
+      - name: Signer les exe
+        if: env.SIGN_PFX != ''
+        run: |
+          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\cert.pfx", [Convert]::FromBase64String($env:SIGN_PFX))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Select-Object -Last 1
+          & $signtool sign /f "$env:RUNNER_TEMP\cert.pfx" /p $env:SIGN_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 target/release/optirust.exe target/release/optirust-gui.exe
+      - name: Installateur (optirust-setup.exe)
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          & $iscc "/DMyVersion=$v" installer.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ($env:SIGN_PFX) {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Select-Object -Last 1
+            & $signtool sign /f "$env:RUNNER_TEMP\cert.pfx" /p $env:SIGN_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 target/release/optirust-setup.exe
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: optirust
+          path: |
+            target/release/optirust.exe
+            target/release/optirust-gui.exe
+            target/release/optirust-setup.exe
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ contains(github.ref, '-beta') }} # tag v0.3.0-beta = canal bêta
+          generate_release_notes: true
+          files: |
+            target/release/optirust.exe
+            target/release/optirust-gui.exe
+            target/release/optirust-setup.exe
