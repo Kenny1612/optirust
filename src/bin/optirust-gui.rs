@@ -112,12 +112,18 @@ fn apply_style(ctx: &egui::Context) {
     v.widgets.hovered.bg_fill = p.accent;
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent.gamma_multiply(0.5));
     v.widgets.active.bg_fill = p.accent;
+    // Bulles d'aide et menus en verre.
+    v.window_corner_radius = egui::CornerRadius::same(16);
+    v.menu_corner_radius = egui::CornerRadius::same(14);
+    v.window_stroke = Stroke::new(1.0, p.rim);
+    v.popup_shadow = Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(p.shadow + 10) };
     ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
     ctx.set_visuals(v);
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = vec2(8.0, 8.0);
         s.spacing.button_padding = vec2(14.0, 6.0);
         s.spacing.slider_width = 220.0;
+        s.spacing.scroll = egui::style::ScrollStyle::floating(); // barre fine qui flotte sur le verre
         s.text_styles = [
             (TextStyle::Heading, FontId::new(26.0, FontFamily::Name("bold".into()))),
             (TextStyle::Body, FontId::proportional(14.0)),
@@ -144,13 +150,21 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgba_premultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
 }
 
-/// Peint un verre (fond translucide, reflet, liseré) sur `rect`.
-fn paint_glass(ui: &Ui, rect: Rect, r: f32, fill: Color32, hl: u8) {
+/// Formes d'un verre: fond translucide, reflet, liseré, lumière haute et basse.
+fn glass_shapes(rect: Rect, r: f32, fill: Color32, hl: u8) -> Vec<Shape> {
     let p = pal();
-    ui.painter().rect_filled(rect, r, fill);
-    ui.painter().add(glass::highlight(rect, r, hl));
-    ui.painter().rect_stroke(rect, r, Stroke::new(1.0, p.rim), egui::StrokeKind::Inside);
-    ui.painter().add(glass::rim(rect, r, p.rim_top));
+    vec![
+        Shape::rect_filled(rect, r, fill),
+        glass::highlight(rect, r, hl),
+        Shape::rect_stroke(rect, r, Stroke::new(1.0, p.rim), egui::StrokeKind::Inside),
+        glass::rim(rect, r, p.rim_top),
+        glass::rim_bottom(rect, r, p.rim_top.gamma_multiply(0.4)),
+    ]
+}
+
+/// Peint un verre sur `rect`.
+fn paint_glass(ui: &Ui, rect: Rect, r: f32, fill: Color32, hl: u8) {
+    ui.painter().extend(glass_shapes(rect, r, fill, hl));
 }
 
 /// Carte en verre.
@@ -174,6 +188,7 @@ fn card_with<R>(ui: &mut Ui, r: f32, margin: i8, add: impl FnOnce(&mut Ui) -> R)
     let rect = resp.response.rect;
     ui.painter().set(resp.inner.0, glass::highlight(rect, r, p.hl));
     ui.painter().add(glass::rim(rect, r, p.rim_top));
+    ui.painter().add(glass::rim_bottom(rect, r, p.rim_top.gamma_multiply(0.4)));
     resp.inner.1
 }
 
@@ -229,12 +244,13 @@ fn toggle(ui: &mut Ui, on: bool) -> Response {
     }
     ui.painter().rect_filled(rect, 15.0, bg);
     ui.painter().add(glass::highlight(rect, 15.0, 40));
-    let kw = if resp.is_pointer_button_down_on() { 32.0 } else { 26.0 };
-    let x = egui::lerp(rect.left() + 2.0 + kw / 2.0..=rect.right() - 2.0 - kw / 2.0, t);
-    let knob = Rect::from_center_size(pos2(x, rect.center().y), vec2(kw, 26.0));
-    ui.painter().rect_filled(knob.translate(vec2(0.0, 1.5)), 13.0, Color32::from_black_alpha(35));
-    ui.painter().rect_filled(knob, 13.0, Color32::WHITE);
-    ui.painter().add(glass::highlight(knob, 13.0, 200));
+    // Appuyée, la pastille grossit et devient une lentille de verre transparente.
+    let press = ui.ctx().animate_bool_responsive(resp.id.with("press"), resp.is_pointer_button_down_on());
+    let (kw, kh) = (26.0 + 12.0 * press, 26.0 + 6.0 * press);
+    let x = egui::lerp(rect.left() + 2.0 + 13.0..=rect.right() - 2.0 - 13.0, t);
+    let knob = Rect::from_center_size(pos2(x, rect.center().y), vec2(kw, kh));
+    ui.painter().rect_filled(knob.translate(vec2(0.0, 1.5)), kh / 2.0, Color32::from_black_alpha((35.0 * (1.0 - press)) as u8));
+    paint_glass(ui, knob, kh / 2.0, Color32::from_white_alpha((255.0 - 175.0 * press) as u8), 200);
     if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp }
 }
 
@@ -272,6 +288,56 @@ fn chip(ui: &mut Ui, text: &str, on: bool) -> bool {
     paint_glass(ui, rect, 14.0, fill, if on { 60 } else { p.hl });
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, c);
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// Barre d'onglets: une capsule de verre, pastille qui glisse vers l'onglet choisi.
+/// Passe à la ligne si elle est trop large. Renvoie vrai si la sélection change.
+fn tabbar(ui: &mut Ui, id: Id, sel: &mut usize, items: &[String]) -> bool {
+    let p = pal();
+    let mut changed = false;
+    let resp = Frame::new()
+        .fill(p.glass)
+        .corner_radius(20.0)
+        .inner_margin(Margin::same(4))
+        .stroke(Stroke::new(1.0, p.rim))
+        .show(ui, |ui| {
+            let thumb = ui.painter().add(Shape::Noop);
+            let mut target = None;
+            ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+            ui.horizontal_wrapped(|ui| {
+                for (i, t) in items.iter().enumerate() {
+                    let on = *sel == i;
+                    let font = if on { FontId::new(13.5, FontFamily::Name("bold".into())) } else { FontId::proportional(13.5) };
+                    let galley = ui.painter().layout_no_wrap(t.clone(), font, if on { p.text } else { p.text2 });
+                    let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x + 26.0, 30.0), Sense::click());
+                    if resp.hovered() && !on {
+                        ui.painter().rect_filled(r, 15.0, p.track.gamma_multiply(0.5));
+                    }
+                    ui.painter().galley(r.center() - galley.size() / 2.0, galley, p.text);
+                    if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on {
+                        *sel = i;
+                        changed = true;
+                    }
+                    if on {
+                        target = Some(r);
+                    }
+                }
+            });
+            (thumb, target)
+        });
+    let (thumb, target) = resp.inner;
+    if let Some(r) = target {
+        let a = |k: &str, v: f32| ui.ctx().animate_value_with_time(id.with(k), v, 0.22);
+        let r = Rect::from_min_size(pos2(a("x", r.left()), a("y", r.top())), vec2(a("w", r.width()), r.height()));
+        let fill = if DARK.load(Ordering::Relaxed) { Color32::from_white_alpha(40) } else { Color32::WHITE };
+        let mut shapes = vec![Shape::rect_filled(r.translate(vec2(0.0, 1.5)), 15.0, Color32::from_black_alpha(p.shadow))];
+        shapes.extend(glass_shapes(r, 15.0, fill, p.hl));
+        ui.painter().set(thumb, Shape::Vec(shapes));
+    }
+    let rect = resp.response.rect;
+    ui.painter().add(glass::highlight(rect, 20.0, p.hl / 2));
+    ui.painter().add(glass::rim(rect, 20.0, p.rim_top));
+    changed
 }
 
 fn risk_badge(ui: &mut Ui, risk: u8) {
@@ -793,6 +859,7 @@ struct App {
     capturing: Option<u8>,
     /// Onglet choisi dans chaque page (index = Page as usize).
     sub: [usize; 16],
+    shown: ((Page, usize), Instant), // vue affichée et depuis quand (fondu d'entrée)
     /// Listes en cours de chargement, par nom (« wifi », « services »…).
     loading: String,
     ping: Vec<Option<Option<(f64, f64)>>>,
@@ -978,6 +1045,7 @@ impl App {
             overlay_on: false,
             overlay_checked: Instant::now() - Duration::from_secs(10),
             capturing: None,
+            shown: ((Page::Home, 0), Instant::now()),
             sub: [std::env::var("OPTIRUST_TAB").ok().and_then(|t| t.parse().ok()).unwrap_or(0); 16],
             loading: String::new(),
             ping: vec![None; extra::GAME_HOSTS.len()],
@@ -4546,9 +4614,10 @@ impl eframe::App for App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let te = egui::TextEdit::singleline(&mut self.search)
                         .id(Id::unique("search"))
-                        .hint_text("🔍  Rechercher un réglage   Ctrl+F")
+                        .hint_text("🔍  Rechercher   Ctrl+F")
                         .desired_width(270.0)
-                        .margin(vec2(14.0, 8.0));
+                        .margin(vec2(16.0, 9.0))
+                        .frame(Frame::new().fill(p.glass_hi).corner_radius(19.0).inner_margin(Margin::symmetric(16, 9)).stroke(Stroke::new(1.0, p.rim)));
                     if ui.add(te).changed() && !self.search.is_empty() {
                         self.page = Page::Tweaks;
                     }
@@ -4563,18 +4632,23 @@ impl eframe::App for App {
             if !tabs.is_empty() {
                 let cur = &mut self.sub[self.page as usize];
                 *cur = (*cur).min(tabs.len() - 1);
-                ui.horizontal_wrapped(|ui| {
-                    for (i, t) in tabs.iter().enumerate() {
-                        if chip(ui, t, *cur == i) {
-                            *cur = i;
-                        }
-                    }
-                });
+                tabbar(ui, Id::unique(("tabs", self.page as usize)), cur, &tabs);
                 ui.add_space(8.0);
             }
             egui::ScrollArea::vertical().id_salt((self.page as usize, self.sub[self.page as usize])).auto_shrink(false).show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(1100.0));
-                ui.add_space(4.0);
+                // Fondu et léger glissement vers le haut à chaque changement de vue.
+                let view = (self.page, self.sub[self.page as usize]);
+                if self.shown.0 != view {
+                    self.shown = (view, Instant::now());
+                }
+                let t = (self.shown.1.elapsed().as_secs_f32() / 0.25).min(1.0);
+                if t < 1.0 {
+                    ui.ctx().request_repaint();
+                }
+                let t = 1.0 - (1.0 - t).powi(3);
+                ui.set_opacity(t);
+                ui.add_space(4.0 + 16.0 * (1.0 - t));
                 ui.add_enabled_ui(self.busy.is_none(), |ui| match self.page {
                     Page::Home => self.page_home(ui, &mut act),
                     Page::Tweaks => self.page_tweaks(ui, &mut act),

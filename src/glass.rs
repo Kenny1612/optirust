@@ -42,6 +42,13 @@ pub fn rim(rect: Rect, r: f32, color: Color32) -> Shape {
     Shape::line(top_path(rect.shrink(0.5), r, 0.5), Stroke::new(1.0, color))
 }
 
+/// Liseré du bas (lumière réfractée, plus discrète): le contour du haut retourné.
+pub fn rim_bottom(rect: Rect, r: f32, color: Color32) -> Shape {
+    let rect = rect.shrink(0.5);
+    let pts = top_path(rect, r, 0.5).into_iter().map(|p| pos2(p.x, rect.top() + rect.bottom() - p.y)).collect();
+    Shape::line(pts, Stroke::new(1.0, color))
+}
+
 /// Tache de couleur floue (dégradé radial).
 pub fn blob(center: Pos2, radius: f32, color: Color32) -> Shape {
     let mut m = Mesh::default();
