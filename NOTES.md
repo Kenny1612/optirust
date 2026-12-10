@@ -15,3 +15,12 @@
 - Sauvegardes > Points de restauration: liste, création, ouverture de la restauration.
 - Sauvegardes > Pilotes: copie de tous les pilotes dans Documents\optirust-pilotes.
 - Overlay: raccourci « boost » (Shift+F9 par défaut) pour libérer la mémoire en jeu. L'alerte de température surveille aussi le processeur.
+
+**Corrigé**
+- Les commandes contenant des chemins entre guillemets échouaient sous Windows (tâches planifiées de télémétrie TEL-06, menu clic droit, Store, profils DNS…). Elles fonctionnent maintenant.
+
+**Inclut aussi la 0.8.0** (jamais publiée à cause de ce bug)
+- Fonctions Windows: .NET 3.5/4, Hyper-V, WSL, Bac à sable, NFS, composants anciens, OpenSSH, menu F8, sauvegarde du registre.
+- Réglages: stockage réservé, assistant de stockage, dossiers plus rapides, menu clic droit de Windows 10, recherche du Store, réseau en veille, Logitech, fichiers .rdp, nouvel Outlook.
+- Outils: réparer Windows Update, réparer winget, resynchroniser l'heure, panneaux de Windows.
+- 50 applications à installer et ajout libre par identifiant winget.

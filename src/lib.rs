@@ -425,7 +425,8 @@ pub mod win {
     impl Reg for WinReg {
         fn run(&mut self, cmd: &str) -> io::Result<()> {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000; // pas de fenêtre noire depuis l'interface
-            let st = std::process::Command::new("cmd").args(["/C", cmd]).creation_flags(CREATE_NO_WINDOW).status()?;
+            // raw_arg: Rust échapperait les guillemets en \" que cmd ne comprend pas (chemins avec espaces cassés).
+            let st = std::process::Command::new("cmd").raw_arg(format!("/S /C \"{cmd}\"")).creation_flags(CREATE_NO_WINDOW).status()?;
             if st.success() { Ok(()) } else { Err(io::Error::other(format!("code de sortie {st}"))) }
         }
         fn get(&self, key: &str, name: &str) -> Option<Val> {
