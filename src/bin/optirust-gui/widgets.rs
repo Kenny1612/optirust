@@ -341,6 +341,25 @@ pub(crate) fn paint_background(ui: &Ui) {
     }
 }
 
+/// Pose l'icône de l'exe (ressource 1) sur la fenêtre: grande pour la barre des tâches, petite pour la barre de titre.
+/// eframe ne le fait que si la fenêtre est déjà active, ce qui n'arrive pas toujours après l'invite UAC.
+#[cfg(windows)]
+pub(crate) fn set_window_icon(hwnd: isize) {
+    use windows_sys::Win32::{System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*};
+    let hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
+    // SAFETY: hwnd est la fenêtre de l'application; l'icône vient des ressources de notre propre exe.
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        for (kind, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
+            let size = GetSystemMetrics(metric);
+            let icon = LoadImageW(module, 1 as _, IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
+            if !icon.is_null() {
+                SendMessageW(hwnd, WM_SETICON, kind as usize, icon as isize);
+            }
+        }
+    }
+}
+
 /// Active le flou acrylique de Windows 11 derrière la fenêtre. Faux si indisponible.
 #[cfg(windows)]
 pub(crate) fn set_backdrop(hwnd: isize, on: bool, dark: bool) -> bool {

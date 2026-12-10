@@ -816,6 +816,10 @@ impl App {
             procs: sysinfo::System::new().ok(),
         };
         #[cfg(windows)]
+        if let Some(h) = app.hwnd {
+            set_window_icon(h);
+        }
+        #[cfg(windows)]
         if !win::is_admin() {
             app.notify("Lancé sans droits administrateur: les modifications échoueront.");
         }
