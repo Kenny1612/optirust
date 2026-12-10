@@ -115,6 +115,12 @@ pub struct OverlayCfg {
     pub alert_fps: bool,
     /// Mode placement: l'overlay se déplace à la souris (clic droit pour valider).
     pub place_mode: bool,
+    /// Fenêtre « lecture en cours » quand le morceau change (Spotify, navigateur…).
+    pub media_flyout: bool,
+    /// Position: 0 haut gauche, 1 haut centre, 2 haut droite, 3 bas gauche, 4 bas centre, 5 bas droite.
+    pub media_pos: u8,
+    /// Durée d'affichage en secondes.
+    pub media_secs: u32,
     /// Profils par jeu (clé: exe en minuscules). Les raccourcis restent ceux du profil global.
     pub games: BTreeMap<String, OverlayCfg>,
 }
@@ -136,6 +142,9 @@ impl Default for OverlayCfg {
             labels: true,
             graph: true,
             temp_graph: false,
+            media_flyout: true,
+            media_pos: 1,
+            media_secs: 4,
             color_fps: true,
             fps_target: 60,
             interval_ms: 500,

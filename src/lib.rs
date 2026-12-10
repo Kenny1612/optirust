@@ -12,6 +12,7 @@ pub mod bench;
 pub mod disk;
 pub mod games;
 pub mod glass;
+pub mod media;
 pub mod overlay;
 pub mod overlay_app;
 pub mod perf;

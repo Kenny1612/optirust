@@ -1,6 +1,4 @@
 Nouveautés:
-- Contrôleur de disque (page Disque):
-  - tous vos disques avec l'espace utilisé et libre, analyse d'un disque entier ou d'un dossier;
-  - navigation dans les dossiers (cliquez un dossier, « Retour » pour remonter), du plus gros au plus petit, avec camembert;
-  - vue par extension (.mp4, .zip…) et par type: vidéos, musique, images, documents, archives, autres (les 200 plus gros de chaque);
-  - nombre de fichiers et de dossiers, bouton Explorateur.
+- Lecture en cours: quand le morceau change sur Spotify (ou Deezer, YouTube dans le navigateur, lecteur Windows…), une petite fenêtre affiche la pochette, le titre, l'artiste, les boutons précédent / pause / suivant et la progression (cliquez dessus pour avancer). Elle reste ouverte tant que la souris est dessus.
+- Réglages dans Overlay > Lecture en cours: activer, position (6 choix), durée d'affichage.
+- Fonctionne avec la tâche de fond (interrupteur de la page Overlay).

@@ -2716,6 +2716,40 @@ impl App {
                     );
                 });
 
+                section(ui, "Lecture en cours (Spotify, navigateur…)");
+                card(ui, |ui| {
+                    row(
+                        ui,
+                        "Afficher le morceau quand il change",
+                        |ui| {
+                            ui.label(muted("Pochette, titre, artiste, boutons précédent / pause / suivant et progression. Fonctionne avec la tâche de fond active."));
+                        },
+                        |ui| {
+                            if toggle(ui, self.ocfg.media_flyout).clicked() {
+                                self.ocfg.media_flyout = !self.ocfg.media_flyout;
+                                if self.ocfg.media_flyout && !self.overlay_running() {
+                                    *act = Some(Act::Overlay(true));
+                                }
+                            }
+                        },
+                    );
+                    separator(ui);
+                    ui.add_enabled_ui(self.ocfg.media_flyout, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Position");
+                            for (i, label) in ["Haut gauche", "Haut centre", "Haut droite", "Bas gauche", "Bas centre", "Bas droite"].iter().enumerate() {
+                                if chip(ui, label, self.ocfg.media_pos == i as u8) {
+                                    self.ocfg.media_pos = i as u8;
+                                }
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Durée");
+                            ui.add(egui::Slider::new(&mut self.ocfg.media_secs, 2..=15).suffix(" s"));
+                        });
+                    });
+                });
+
                 section(ui, "Profil");
                 card(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {

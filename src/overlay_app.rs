@@ -5,10 +5,11 @@
 //! l'icône dans la zone de notification.
 //! Fonctionne avec les jeux en mode fenêtré ou « plein écran fenêtré » (borderless); un jeu en
 //! plein écran exclusif passe au-dessus de toute fenêtre.
-use eframe::egui::{self, Frame, Pos2, Vec2, ViewportCommand, WindowLevel};
+use eframe::egui::{self, Color32, Frame, Pos2, Vec2, ViewportCommand, WindowLevel, vec2};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use crate::{
     agent::GameMode,
+    media::{Cmd, Media, Track},
     overlay::{self, OverlayCfg},
     perf::{Monitor, Sample},
     session::Recorder,
@@ -25,6 +26,9 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Pochette: (numéro de version, RGBA, largeur, hauteur).
+type Cover = (u64, Vec<u8>, u32, u32);
+
 /// État partagé entre la fenêtre, le thread de mesure, les raccourcis et le mode jeu.
 #[derive(Default)]
 struct Shared {
@@ -35,6 +39,10 @@ struct Shared {
     interval: AtomicU32,
     cfg: Mutex<OverlayCfg>,
     sample: Mutex<Sample>,
+    /// Morceau en cours, pochette (numéro de version, RGBA, largeur, hauteur), dernier changement.
+    media: Mutex<Option<Track>>,
+    cover: Mutex<Option<Cover>>,
+    media_pop: Mutex<Option<Instant>>,
 }
 
 struct App {
@@ -46,6 +54,9 @@ struct App {
     registered: Vec<HotKey>,
     placed: Option<(Pos2, Vec2)>,
     passthrough: bool,
+    media_tx: std::sync::mpsc::Sender<Cmd>,
+    cover: Option<(u64, egui::TextureHandle)>,
+    flyout_hover: bool,
     #[cfg(windows)]
     tray: Option<tray::Tray>,
 }
@@ -104,6 +115,35 @@ impl App {
             }
         });
 
+        // Lecture en cours: le flyout s'affiche quand le morceau change ou passe en pause / lecture.
+        let (media_tx, rx) = std::sync::mpsc::channel::<Cmd>();
+        let (sh, ctx) = (shared.clone(), cc.egui_ctx.clone());
+        std::thread::spawn(move || {
+            let Some(m) = Media::new() else { return };
+            let (mut last, mut first, mut version) = (None, true, 0u64);
+            loop {
+                if let Ok(c) = rx.recv_timeout(Duration::from_millis(400)) {
+                    m.send(c);
+                }
+                let t = m.current().filter(|t| !t.title.is_empty());
+                let key = t.as_ref().map(|t| (t.title.clone(), t.artist.clone(), t.playing));
+                if key != last {
+                    let song = |k: &Option<(String, String, bool)>| k.as_ref().map(|k| (k.0.clone(), k.1.clone()));
+                    if song(&key) != song(&last) && t.is_some() {
+                        version += 1;
+                        *lock(&sh.cover) = m.cover().map(|(px, w, h)| (version, px, w, h));
+                    }
+                    if t.is_some() && !first {
+                        *lock(&sh.media_pop) = Some(Instant::now()); // pas au démarrage d'optirust
+                    }
+                    last = key;
+                    ctx.request_repaint();
+                }
+                *lock(&sh.media) = t;
+                first = false;
+            }
+        });
+
         // Raccourcis globaux: le gestionnaire doit vivre sur le thread de la boucle de fenêtres.
         let hotkeys = GlobalHotKeyManager::new().ok();
         let (sh, ctx) = (shared.clone(), cc.egui_ctx.clone());
@@ -129,6 +169,9 @@ impl App {
             registered: vec![],
             placed: None,
             passthrough: true,
+            media_tx,
+            cover: None,
+            flyout_hover: false,
             #[cfg(windows)]
             tray: tray::Tray::new(),
         };
@@ -172,6 +215,51 @@ impl App {
         self.placed = None;
     }
 
+    /// Fenêtre « lecture en cours », à part de l'overlay: cliquable, fermée hors affichage.
+    fn media_flyout(&mut self, ctx: &egui::Context) {
+        let pop = *lock(&self.shared.media_pop);
+        let Some(at) = pop.filter(|_| self.cfg.media_flyout) else { return };
+        if !self.flyout_hover && at.elapsed() > Duration::from_secs(self.cfg.media_secs.max(1) as u64) {
+            return;
+        }
+        let Some(t) = lock(&self.shared.media).clone() else { return };
+        if let Some((v, px, w, h)) = lock(&self.shared.cover).as_ref()
+            && self.cover.as_ref().map(|c| c.0) != Some(*v)
+        {
+            let img = egui::ColorImage::from_rgba_unmultiplied([*w as usize, *h as usize], px);
+            self.cover = Some((*v, ctx.load_texture("cover", img, egui::TextureOptions::LINEAR)));
+        }
+        let size = vec2(340.0, 128.0);
+        let screen = ctx.input(|i| i.viewport().monitor_size).unwrap_or(vec2(1920.0, 1080.0));
+        let p = self.cfg.media_pos.min(5);
+        let x = match p % 3 {
+            0 => 16.0,
+            1 => (screen.x - size.x) / 2.0,
+            _ => screen.x - size.x - 16.0,
+        };
+        let y = if p < 3 { 16.0 } else { screen.y - size.y - 64.0 }; // au-dessus de la barre des tâches
+        let (tx, tex) = (self.media_tx.clone(), self.cover.as_ref().map(|c| c.1.clone()));
+        let builder = egui::ViewportBuilder::default()
+            .with_title("optirust musique")
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_resizable(false)
+            .with_window_level(WindowLevel::AlwaysOnTop)
+            .with_taskbar(false)
+            .with_active(false)
+            .with_inner_size(size)
+            .with_position(egui::pos2(x.round(), y.round()));
+        let hover = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("optirust-media"), builder, |ui, _| {
+            egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| flyout(ui, &t, tex.as_ref(), &tx));
+            ui.ctx().input(|i| i.pointer.hover_pos().is_some())
+        });
+        if hover {
+            *lock(&self.shared.media_pop) = Some(Instant::now()); // reste affiché sous la souris
+        }
+        self.flyout_hover = hover;
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
     fn reload_if_changed(&mut self, ctx: &egui::Context) {
         if self.last_check.elapsed() < Duration::from_millis(500) {
             return;
@@ -204,6 +292,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.reload_if_changed(&ctx);
         ctx.request_repaint_after(Duration::from_millis(500));
+        self.media_flyout(&ctx);
         #[cfg(windows)]
         if let Some(t) = &self.tray
             && t.poll(&self.shared.visible, &self.shared.recording)
@@ -252,6 +341,94 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::OuterPosition(place.0));
         }
     }
+}
+
+fn clock(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// Bouton dessiné (pas de police d'icônes): 0 précédent, 1 lecture, 2 pause, 3 suivant.
+fn media_button(ui: &mut egui::Ui, kind: u8) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::click());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.circle_filled(r.center(), 16.0, Color32::from_white_alpha(28));
+    }
+    let (c, w) = (r.center(), Color32::WHITE);
+    let tri = |pts: Vec<Pos2>| egui::Shape::convex_polygon(pts, w, egui::Stroke::NONE);
+    match kind {
+        1 => {
+            p.add(tri(vec![c + vec2(-5.0, -7.0), c + vec2(7.0, 0.0), c + vec2(-5.0, 7.0)]));
+        }
+        2 => {
+            for dx in [-4.5, 2.0] {
+                p.rect_filled(egui::Rect::from_min_size(c + vec2(dx, -7.0), vec2(3.0, 14.0)), 1.0, w);
+            }
+        }
+        _ => {
+            let s = if kind == 0 { -1.0 } else { 1.0 };
+            p.add(tri(vec![c + vec2(-5.0 * s, -6.0), c + vec2(4.0 * s, 0.0), c + vec2(-5.0 * s, 6.0)]));
+            p.rect_filled(egui::Rect::from_center_size(c + vec2(5.5 * s, 0.0), vec2(2.5, 12.0)), 1.0, w);
+        }
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Carte « lecture en cours »: pochette, titre, artiste, commandes et progression (cliquable).
+fn flyout(ui: &mut egui::Ui, t: &Track, cover: Option<&egui::TextureHandle>, tx: &std::sync::mpsc::Sender<Cmd>) {
+    let gray = Color32::from_rgb(170, 170, 178);
+    Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(22, 22, 28, 240))
+        .corner_radius(18.0)
+        .stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(32)))
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (rc, _) = ui.allocate_exact_size(vec2(72.0, 72.0), egui::Sense::hover());
+                match cover {
+                    Some(tex) => egui::Image::new(tex).corner_radius(10.0).paint_at(ui, rc),
+                    None => {
+                        ui.painter().rect_filled(rc, 10.0, Color32::from_white_alpha(20));
+                        ui.painter().text(rc.center(), egui::Align2::CENTER_CENTER, "♪", egui::FontId::proportional(28.0), gray);
+                    }
+                }
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    let bold = egui::FontId::new(15.0, egui::FontFamily::Name("bold".into()));
+                    ui.add(egui::Label::new(egui::RichText::new(&t.title).font(bold).color(Color32::WHITE)).truncate());
+                    ui.add(egui::Label::new(egui::RichText::new(&t.artist).size(13.0).color(gray)).truncate());
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        for (kind, cmd) in [(0, Cmd::Prev), (if t.playing { 2 } else { 1 }, Cmd::Toggle), (3, Cmd::Next)] {
+                            if media_button(ui, kind).clicked() {
+                                let _ = tx.send(cmd);
+                            }
+                        }
+                        ui.add_space(8.0);
+                        let c = if t.app == "Spotify" { Color32::from_rgb(30, 215, 96) } else { gray };
+                        ui.label(egui::RichText::new(&t.app).size(12.0).color(c));
+                    });
+                });
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(clock(t.position)).size(11.5).color(gray));
+                let (bar, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 40.0, 14.0), egui::Sense::click());
+                let track = egui::Rect::from_center_size(bar.center(), vec2(bar.width(), 4.0));
+                ui.painter().rect_filled(track, 2.0, Color32::from_white_alpha(40));
+                let frac = if t.duration > 0.0 { (t.position / t.duration) as f32 } else { 0.0 };
+                let x = track.left() + track.width() * frac.clamp(0.0, 1.0);
+                ui.painter().rect_filled(egui::Rect::from_min_max(track.min, egui::pos2(x, track.max.y)), 2.0, Color32::WHITE);
+                ui.painter().circle_filled(egui::pos2(x, track.center().y), if resp.hovered() { 6.0 } else { 4.5 }, Color32::WHITE);
+                if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.clicked() && t.duration > 0.0) {
+                    let _ = tx.send(Cmd::Seek(((pos.x - track.left()) / track.width()).clamp(0.0, 1.0) as f64 * t.duration));
+                }
+                ui.label(egui::RichText::new(clock(t.duration)).size(11.5).color(gray));
+            });
+        });
 }
 
 /// Icône dans la zone de notification: afficher / masquer, enregistrer, ouvrir optirust, quitter.
