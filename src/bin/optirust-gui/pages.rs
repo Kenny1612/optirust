@@ -744,67 +744,79 @@ impl App {
         let before_opt = self.before.as_ref().map(|(d, _)| d.replace([':', ' '], "-"));
         let label = |s: &session::Summary| format!("{} · {}", s.game, s.date.get(..16).unwrap_or(&s.date));
         if sessions.len() >= 2 {
-            section(ui, "Comparatif");
-            let (a, b) = (self.cmp.0.min(sessions.len() - 1), self.cmp.1.min(sessions.len() - 1));
-            card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for (title, slot, id) in [("Avant", &mut self.cmp.0, "cmp_a"), ("Après", &mut self.cmp.1, "cmp_b")] {
-                        ui.label(muted(title));
-                        egui::ComboBox::from_id_salt(id).width(240.0).selected_text(label(&sessions[(*slot).min(sessions.len() - 1)])).show_ui(ui, |ui| {
-                            for (i, s) in sessions.iter().enumerate() {
-                                ui.selectable_value(slot, i, label(s));
-                            }
-                        });
-                        ui.add_space(12.0);
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                ui.label(bold("Comparatif", 15.0));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if pill(ui, "Exporter en image", Kind::Glass).on_hover_text("Enregistre le comparatif et ses graphiques en PNG, à partager.").clicked() {
+                        self.export_cmp(ui.ctx());
                     }
                 });
-                ui.add_space(6.0);
-                let (sa, sb) = (&sessions[a], &sessions[b]);
-                // (libellé, avant, après, unité, plus haut = mieux)
-                let lines = [
-                    ("FPS moyens", Some(sa.avg_fps), Some(sb.avg_fps), "", true),
-                    ("1 % low", Some(sa.low1), Some(sb.low1), "", true),
-                    ("Saccades", Some(sa.stutters as f32), Some(sb.stutters as f32), "", false),
-                    ("CPU moyen", Some(sa.avg_cpu), Some(sb.avg_cpu), " %", false),
-                    ("GPU moyen", sa.avg_gpu, sb.avg_gpu, " %", true),
-                    ("Température GPU max", sa.max_gpu_temp, sb.max_gpu_temp, " °C", false),
-                    ("Ping moyen", sa.avg_ping, sb.avg_ping, " ms", false),
-                ];
-                for (name, va, vb, unit, higher) in lines {
-                    separator(ui);
+            });
+            ui.add_space(4.0);
+            let (a, b) = (self.cmp.0.min(sessions.len() - 1), self.cmp.1.min(sessions.len() - 1));
+            // La zone capturée par « Exporter en image »: le comparatif et ses graphiques, sans le bouton.
+            self.cmp_rect = ui.scope(|ui| {
+                card(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.set_min_height(32.0);
-                        fixed(ui, 200.0, RichText::new(name));
-                        let f = |v: Option<f32>| v.map_or("—".into(), |v| format!("{v:.0}{unit}"));
-                        fixed(ui, 110.0, muted(f(va)));
-                        fixed(ui, 110.0, RichText::new(f(vb)).size(14.0));
-                        if let (Some(x), Some(y)) = (va, vb)
-                            && x.abs() > f32::EPSILON
-                        {
-                            let pct = (y - x) / x * 100.0;
-                            let good = (pct >= 0.0) == higher;
-                            let c = if pct.abs() < 1.0 { p.text2 } else if good { p.green } else { p.orange };
-                            ui.label(RichText::new(format!("{}{pct:.0} %", if pct >= 0.0 { "+" } else { "" })).color(c));
+                        for (title, slot, id) in [("Avant", &mut self.cmp.0, "cmp_a"), ("Après", &mut self.cmp.1, "cmp_b")] {
+                            ui.label(muted(title));
+                            egui::ComboBox::from_id_salt(id).width(240.0).selected_text(label(&sessions[(*slot).min(sessions.len() - 1)])).show_ui(ui, |ui| {
+                                for (i, s) in sessions.iter().enumerate() {
+                                    ui.selectable_value(slot, i, label(s));
+                                }
+                            });
+                            ui.add_space(12.0);
                         }
                     });
-                }
-            });
-        }
-        if sessions.len() >= 2 {
-            let (sa, sb) = (&sessions[self.cmp.0.min(sessions.len() - 1)], &sessions[self.cmp.1.min(sessions.len() - 1)]);
-            section(ui, "En graphiques");
-            card(ui, |ui| {
-                compare_bars(ui, "FPS moyens", sa.avg_fps, sb.avg_fps, "");
-                ui.add_space(6.0);
-                compare_bars(ui, "1 % low", sa.low1, sb.low1, "");
-                ui.add_space(6.0);
-                compare_bars(ui, "Saccades", sa.stutters as f32, sb.stutters as f32, "");
-                ui.add_space(12.0);
-                ui.label(bold("Temps entre deux images", 14.0));
-                ui.label(muted("Gris: avant, bleu: après. Plus les barres sont à gauche et serrées, plus le jeu est fluide."));
-                ui.add_space(6.0);
-                histogram(ui, 140.0, &sa.hist, &sb.hist);
-            });
+                    ui.add_space(6.0);
+                    let (sa, sb) = (&sessions[a], &sessions[b]);
+                    // (libellé, avant, après, unité, plus haut = mieux)
+                    let lines = [
+                        ("FPS moyens", Some(sa.avg_fps), Some(sb.avg_fps), "", true),
+                        ("1 % low", Some(sa.low1), Some(sb.low1), "", true),
+                        ("Saccades", Some(sa.stutters as f32), Some(sb.stutters as f32), "", false),
+                        ("CPU moyen", Some(sa.avg_cpu), Some(sb.avg_cpu), " %", false),
+                        ("GPU moyen", sa.avg_gpu, sb.avg_gpu, " %", true),
+                        ("Température GPU max", sa.max_gpu_temp, sb.max_gpu_temp, " °C", false),
+                        ("Ping moyen", sa.avg_ping, sb.avg_ping, " ms", false),
+                    ];
+                    for (name, va, vb, unit, higher) in lines {
+                        separator(ui);
+                        ui.horizontal(|ui| {
+                            ui.set_min_height(32.0);
+                            fixed(ui, 200.0, RichText::new(name));
+                            let f = |v: Option<f32>| v.map_or("—".into(), |v| format!("{v:.0}{unit}"));
+                            fixed(ui, 110.0, muted(f(va)));
+                            fixed(ui, 110.0, RichText::new(f(vb)).size(14.0));
+                            if let (Some(x), Some(y)) = (va, vb)
+                                && x.abs() > f32::EPSILON
+                            {
+                                let pct = (y - x) / x * 100.0;
+                                let good = (pct >= 0.0) == higher;
+                                let c = if pct.abs() < 1.0 { p.text2 } else if good { p.green } else { p.orange };
+                                ui.label(RichText::new(format!("{}{pct:.0} %", if pct >= 0.0 { "+" } else { "" })).color(c));
+                            }
+                        });
+                    }
+                });
+                let (sa, sb) = (&sessions[self.cmp.0.min(sessions.len() - 1)], &sessions[self.cmp.1.min(sessions.len() - 1)]);
+                section(ui, "En graphiques");
+                card(ui, |ui| {
+                    compare_bars(ui, "FPS moyens", sa.avg_fps, sb.avg_fps, "");
+                    ui.add_space(6.0);
+                    compare_bars(ui, "1 % low", sa.low1, sb.low1, "");
+                    ui.add_space(6.0);
+                    compare_bars(ui, "Saccades", sa.stutters as f32, sb.stutters as f32, "");
+                    ui.add_space(12.0);
+                    ui.label(bold("Temps entre deux images", 14.0));
+                    ui.label(muted("Gris: avant, bleu: après. Plus les barres sont à gauche et serrées, plus le jeu est fluide."));
+                    ui.add_space(6.0);
+                    histogram(ui, 140.0, &sa.hist, &sb.hist);
+                });
+            })
+            .response
+            .rect;
         }
         section(ui, &format!("{} session(s)", sessions.len()));
         card(ui, |ui| {

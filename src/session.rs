@@ -144,6 +144,16 @@ pub fn list() -> Vec<Summary> {
     v
 }
 
+/// Enregistre une image RGBA (non prémultipliée, 4 octets par pixel) en PNG.
+pub fn save_png(path: &Path, rgba: &[u8], w: u32, h: u32) -> io::Result<()> {
+    let mut enc = png::Encoder::new(BufWriter::new(File::create(path)?), w, h);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut wr = enc.write_header().map_err(io::Error::other)?;
+    wr.write_image_data(rgba).map_err(io::Error::other)?;
+    wr.finish().map_err(io::Error::other)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,5 +176,18 @@ mod tests {
         assert!((sum.low1 - 20.0).abs() < 0.1, "1 % low = pires 2 images: {}", sum.low1);
         assert_eq!(sum.max_gpu_temp, Some(70.0));
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn png_round_trip() {
+        let path = std::env::temp_dir().join(format!("optirust-png-{}.png", std::process::id()));
+        let px = [255, 0, 0, 255, 0, 102, 204, 128];
+        save_png(&path, &px, 2, 1).unwrap();
+        let mut rd = png::Decoder::new(io::BufReader::new(File::open(&path).unwrap())).read_info().unwrap();
+        let mut buf = vec![0; rd.output_buffer_size().unwrap()];
+        let info = rd.next_frame(&mut buf).unwrap();
+        assert_eq!((info.width, info.height), (2, 1));
+        assert_eq!(&buf[..8], &px);
+        let _ = fs::remove_file(path);
     }
 }

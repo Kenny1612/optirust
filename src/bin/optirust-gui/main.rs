@@ -340,6 +340,8 @@ enum Filter {
 enum Msg {
     Boots(Vec<(String, f32)>),
     Done(Option<String>),
+    /// Simple notification, sans rafraîchir l'état.
+    Notify(String),
     Info(sys::Info),
     Metrics(sys::Metrics),
     Games(Vec<(String, String)>),
@@ -557,6 +559,8 @@ struct App {
     sessions: Option<Vec<session::Summary>>,
     /// Sessions comparées: (avant, après), index dans `sessions`.
     cmp: (usize, usize),
+    /// Zone du comparatif à l'écran (image précédente), pour l'export en PNG.
+    cmp_rect: Rect,
     close_input: String,
     import_path: String,
     autostart: Option<bool>,
@@ -761,6 +765,7 @@ impl App {
             started: Instant::now(),
             sessions: None,
             cmp: (1, 0),
+            cmp_rect: Rect::NOTHING,
             close_input: String::new(),
             import_path: export_path().display().to_string(),
             autostart: None,
@@ -949,6 +954,24 @@ impl App {
                 then: Box::new(Act::Apply(ids)),
             })
         })
+    }
+
+    /// Capture la fenêtre et enregistre la zone du comparatif en PNG dans le dossier des sessions, puis l'ouvre.
+    fn export_cmp(&self, ctx: &egui::Context) {
+        let (rect, ppp) = (self.cmp_rect.intersect(ctx.content_rect()), ctx.pixels_per_point());
+        let (tx, ctx2) = (self.tx.clone(), ctx.clone());
+        ctx.request_screenshot(move |img| {
+            let msg = match save_region(&img, rect, ppp) {
+                Ok(path) => {
+                    let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
+                    let _ = std::process::Command::new(opener).arg(&path).spawn();
+                    format!("Image enregistrée: {}", path.display())
+                }
+                Err(e) => format!("Export impossible: {e}"),
+            };
+            let _ = tx.send(Msg::Notify(msg));
+            ctx2.request_repaint();
+        });
     }
 
     fn notify(&mut self, s: impl Into<String>) {
@@ -1573,6 +1596,7 @@ impl App {
                     self.refresh();
                     self.sync_game_exes();
                 }
+                Msg::Notify(n) => self.notify(n),
                 Msg::Info(i) => self.info = Some(i),
                 Msg::Metrics(m) => self.now = Some(m),
                 Msg::Games(g) => {
@@ -1700,6 +1724,23 @@ fn critical_process(name: &str, pid: u32) -> bool {
         "dwm.exe", "fontdrvhost.exe", "memory compression", "secure system", "lsaiso.exe", "msmpeng.exe", "optirust-gui.exe",
     ];
     pid <= 4 || SYS.contains(&name.to_lowercase().as_str())
+}
+
+/// Découpe `rect` (en points) dans la capture et l'enregistre en PNG.
+fn save_region(img: &egui::ColorImage, rect: Rect, ppp: f32) -> io::Result<PathBuf> {
+    let [iw, ih] = img.resolution();
+    let px = |v: f32, max: usize| ((v * ppp).max(0.0) as usize).min(max);
+    let (x0, y0) = (px(rect.min.x, iw), px(rect.min.y, ih));
+    let (x1, y1) = (px(rect.max.x, iw).max(x0), px(rect.max.y, ih).max(y0));
+    if x1 == x0 || y1 == y0 {
+        return Err(io::Error::other("comparatif hors de l'écran"));
+    }
+    let part = img.region_by_pixels([x0, y0], [x1 - x0, y1 - y0]);
+    let rgba: Vec<u8> = part.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+    std::fs::create_dir_all(session::dir())?;
+    let path = session::dir().join(format!("comparatif_{}.png", now_utc().replace([':', ' '], "-")));
+    session::save_png(&path, &rgba, (x1 - x0) as u32, (y1 - y0) as u32)?;
+    Ok(path)
 }
 
 impl eframe::App for App {
