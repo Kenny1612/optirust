@@ -120,8 +120,9 @@ pub(crate) fn pill(ui: &mut Ui, text: &str, kind: Kind) -> Response {
         } else if resp.hovered() {
             fill = if kind == Kind::Glass { lerp_color(fill, p.text, 0.08) } else { lerp_color(fill, Color32::WHITE, 0.12) };
         }
+        // Désactivé: capsule neutre et texte secondaire, lisible mais clairement inactif.
         if !enabled {
-            fill = fill.gamma_multiply(0.45);
+            fill = p.fill;
         }
         if kind != Kind::Glass && enabled {
             ui.painter().rect_filled(rect.translate(vec2(0.0, 4.0)).shrink(3.0), 17.0, fill.gamma_multiply(0.35));
@@ -132,7 +133,7 @@ pub(crate) fn pill(ui: &mut Ui, text: &str, kind: Kind) -> Response {
             ui.painter().rect_stroke(rect, 17.0, Stroke::new(1.0, p.rim), egui::StrokeKind::Inside);
         }
         focus_ring(ui, &resp, rect, 17.0);
-        let col = if enabled { txt_color } else { txt_color.gamma_multiply(0.6) };
+        let col = if enabled { txt_color } else { p.text2 };
         ui.painter().galley(rect.center() - galley.size() / 2.0, galley, col);
     }
     if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp }
@@ -146,7 +147,7 @@ pub(crate) fn toggle(ui: &mut Ui, on: bool) -> Response {
     let t = ui.ctx().animate_bool_responsive(resp.id, on);
     let mut bg = lerp_color(p.track, p.green, t);
     if !enabled {
-        bg = bg.gamma_multiply(0.45);
+        bg = lerp_color(p.fill, p.green.gamma_multiply(0.4), t);
     }
     ui.painter().rect_filled(rect, 11.0, bg);
     focus_ring(ui, &resp, rect, 11.0);

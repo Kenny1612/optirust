@@ -1,3 +1,9 @@
+## Nouveautés 0.16.1
+
+**Toutes les pages au nouveau design**
+- Les 15 pages utilisent le nouveau rendu « verre liquide », en clair comme en sombre.
+- Boutons et interrupteurs désactivés: plus lisibles, tout en restant clairement inactifs.
+
 ## Nouveautés 0.16.0
 
 **Nouveau design « verre liquide »**
