@@ -43,7 +43,9 @@ Travail lourd ou bloquant: dans `self.bg(|| Msg::…)` ou `self.lazy("clé", …
 
 ## Design (règles d'Apple, HIG)
 
-- Le **verre** (translucide) est réservé à ce qui flotte: barre latérale, barre du haut, notifications, fenêtres de confirmation. Le **contenu** est sur des cartes **opaques** (`card`).
+- Le **verre liquide** est réservé à ce qui flotte: barre latérale, champ de recherche, notifications, fenêtres de confirmation. Le **contenu** est sur des cartes en **matériau épais** (`card`: 74 % d'opacité, reflet discret), opaques si Windows coupe la transparence.
+- En-tête: grand titre (28) posé sur le fond, sans panneau. Ligne choisie de la barre latérale: capsule pleine couleur accent, texte blanc; icônes des autres lignes monochromes.
+- Couleur accent seulement sur l'action principale et la sélection. Les pastilles colorées des tuiles d'accueil sont décoratives, jamais vertes, orange ou rouges (couleurs d'état).
 - Contraste d'au moins 4,5:1. Accent clair `#0066CC`, accent sombre `#0A84FF`, vert `#248A3D`.
 - Le niveau de risque ne passe jamais par la couleur seule: `● Sûr`, `▲ Avancé`, `◆ Risqué`, `■ Préférence`.
 - Au plus 7 segments dans un sélecteur. Contour de focus visible au clavier (`focus_ring`).
@@ -77,7 +79,7 @@ La CI (`.github/workflows`) compile et teste sur un vrai Windows. Elle publie un
 - Auteur des commits: `Kenny1612 <Kenny1612@users.noreply.github.com>`.
 - Messages de commit au format Conventional Commits, en français (`feat(gui): …`, `fix: …`).
 
-## État actuel (0.14.1)
+## État actuel (0.16.0)
 
 Fait:
 - Interface « Liquid Glass » selon les règles d'Apple, thème suivant Windows.

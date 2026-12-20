@@ -38,21 +38,29 @@ pub(crate) fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     card_with(ui, 22.0, 18, add)
 }
 
-/// Carte de contenu en verre dépoli: assez couvrante pour garder un contraste de 4,5:1 sur les couleurs du fond.
+/// Carte de contenu en matériau épais (pas du verre liquide, réservé aux commandes):
+/// assez couvrant pour garder un contraste de 4,5:1, avec un reflet discret en haut.
 pub(crate) fn card_with<R>(ui: &mut Ui, r: f32, margin: i8, add: impl FnOnce(&mut Ui) -> R) -> R {
     let p = pal();
-    let a = if OPAQUE.load(Ordering::Relaxed) { 1.0 } else { 0.72 };
-    Frame::new()
-        .fill(p.card.gamma_multiply(a))
-        .stroke(Stroke::new(1.0, p.rim))
-        .corner_radius(r.min(16.0))
+    let opaque = OPAQUE.load(Ordering::Relaxed);
+    let r = r.min(18.0);
+    let resp = Frame::new()
+        .fill(p.card.gamma_multiply(if opaque { 1.0 } else { 0.74 }))
+        .corner_radius(r)
         .inner_margin(Margin::same(margin))
-        .shadow(Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_black_alpha(p.shadow / 2 + 4) })
+        .stroke(Stroke::new(1.0, p.rim))
+        .shadow(Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(p.shadow / 2 + 6) })
         .show(ui, |ui| {
+            let idx = ui.painter().add(Shape::Noop);
             ui.set_width(ui.available_width());
-            add(ui)
-        })
-        .inner
+            (idx, add(ui))
+        });
+    let rect = resp.response.rect;
+    if !opaque {
+        ui.painter().set(resp.inner.0, glass::highlight(rect, r, p.hl / 3));
+    }
+    ui.painter().add(glass::rim(rect, r, p.rim_top.gamma_multiply(0.7)));
+    resp.inner.1
 }
 
 /// Panneau de verre flottant (barre latérale, barre du haut, fenêtres de confirmation).
@@ -115,7 +123,14 @@ pub(crate) fn pill(ui: &mut Ui, text: &str, kind: Kind) -> Response {
         if !enabled {
             fill = fill.gamma_multiply(0.45);
         }
+        if kind != Kind::Glass && enabled {
+            ui.painter().rect_filled(rect.translate(vec2(0.0, 4.0)).shrink(3.0), 17.0, fill.gamma_multiply(0.35));
+        }
         ui.painter().rect_filled(rect, 17.0, fill);
+        ui.painter().add(glass::highlight(rect, 17.0, if kind == Kind::Glass { p.hl / 2 } else { 70 }));
+        if kind == Kind::Glass {
+            ui.painter().rect_stroke(rect, 17.0, Stroke::new(1.0, p.rim), egui::StrokeKind::Inside);
+        }
         focus_ring(ui, &resp, rect, 17.0);
         let col = if enabled { txt_color } else { txt_color.gamma_multiply(0.6) };
         ui.painter().galley(rect.center() - galley.size() / 2.0, galley, col);
@@ -291,25 +306,30 @@ pub(crate) fn row(ui: &mut Ui, title: &str, sub: impl FnOnce(&mut Ui), right: im
 }
 
 pub(crate) fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(16.0);
-    ui.label(bold(title, 15.0));
-    ui.add_space(4.0);
+    ui.add_space(20.0);
+    ui.label(bold(title, 17.0));
+    ui.add_space(6.0);
 }
 
 /// Tuile d'action rapide.
-pub(crate) fn tile(ui: &mut Ui, icon: &str, title: &str, sub: &str) -> bool {
+pub(crate) fn tile(ui: &mut Ui, icon: &str, tint: Color32, title: &str, sub: &str) -> bool {
     let p = pal();
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 104.0), Sense::click());
     let lift = ui.ctx().animate_bool_responsive(resp.id, resp.hovered()) * 2.0;
     let rect = rect.translate(vec2(0.0, -lift));
-    ui.painter().rect_filled(rect.translate(vec2(0.0, 1.0)), 14.0, Color32::from_black_alpha(p.shadow / 2 + 4));
-    ui.painter().rect_filled(rect, 14.0, p.card);
-    focus_ring(ui, &resp, rect, 14.0);
-    let ic = Rect::from_min_size(rect.min + vec2(16.0, 16.0), vec2(34.0, 34.0));
-    ui.painter().text(ic.center(), Align2::CENTER_CENTER, icon, FontId::proportional(20.0), p.accent);
+    let a = if OPAQUE.load(Ordering::Relaxed) { 1.0 } else { 0.74 };
+    ui.painter().rect_filled(rect.translate(vec2(0.0, 4.0 + lift)), 18.0, Color32::from_black_alpha(p.shadow / 2 + 6));
+    ui.painter().rect_filled(rect, 18.0, p.card.gamma_multiply(a));
+    ui.painter().add(glass::highlight(rect, 18.0, p.hl / 3));
+    ui.painter().rect_stroke(rect, 18.0, Stroke::new(1.0, p.rim), egui::StrokeKind::Inside);
+    focus_ring(ui, &resp, rect, 18.0);
+    let ic = Rect::from_min_size(rect.min + vec2(16.0, 14.0), vec2(36.0, 36.0));
+    ui.painter().rect_filled(ic, 10.0, tint);
+    ui.painter().add(glass::highlight(ic, 10.0, 90));
+    ui.painter().text(ic.center(), Align2::CENTER_CENTER, icon, FontId::proportional(19.0), Color32::WHITE);
     let tf = FontId::new(14.5, FontFamily::Name("bold".into()));
-    ui.painter().text(rect.min + vec2(16.0, 60.0), Align2::LEFT_TOP, title, tf, p.text);
-    ui.painter().text(rect.min + vec2(16.0, 78.0), Align2::LEFT_TOP, sub, FontId::proportional(12.0), p.text2);
+    ui.painter().text(rect.min + vec2(16.0, 62.0), Align2::LEFT_TOP, title, tf, p.text);
+    ui.painter().text(rect.min + vec2(16.0, 81.0), Align2::LEFT_TOP, sub, FontId::proportional(12.0), p.text2);
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 

@@ -68,7 +68,7 @@ fn pal_base() -> Pal {
     let c = Color32::from_rgba_unmultiplied;
     if DARK.load(Ordering::Relaxed) {
         Pal {
-            bg: Color32::from_rgb(0x0B, 0x0C, 0x10),
+            bg: Color32::from_rgb(0x08, 0x0A, 0x12),
             text: Color32::from_rgb(0xF5, 0xF5, 0xF7),
             text2: Color32::from_rgb(0x98, 0x98, 0x9D),
             glass: c(40, 40, 48, 150),
@@ -78,7 +78,7 @@ fn pal_base() -> Pal {
             sep: c(255, 255, 255, 20),
             track: Color32::from_rgb(0x39, 0x39, 0x3D),
             fill: c(118, 118, 128, 61),
-            card: Color32::from_rgb(0x1C, 0x1C, 0x1E),
+            card: Color32::from_rgb(0x1C, 0x1C, 0x22),
             shadow: 80,
             hl: 26,
             accent: Color32::from_rgb(0x0A, 0x84, 0xFF),
@@ -89,7 +89,7 @@ fn pal_base() -> Pal {
         }
     } else {
         Pal {
-            bg: Color32::from_rgb(0xF2, 0xF2, 0xF7),
+            bg: Color32::from_rgb(0xEE, 0xF1, 0xF7),
             text: Color32::from_rgb(0x1D, 0x1D, 0x1F),
             text2: Color32::from_rgb(0x5E, 0x5E, 0x63),
             glass: c(255, 255, 255, 150),
@@ -1811,16 +1811,17 @@ impl eframe::App for App {
                             ui.label(RichText::new(capitalize(&g.to_lowercase())).size(11.5).strong().color(p.text2));
                         }
                         let selected = self.page == *pg;
-                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
                         if selected {
-                            ui.painter().rect_filled(r, 10.0, p.accent.gamma_multiply(0.14));
+                            ui.painter().rect_filled(r, 11.0, p.accent);
+                            ui.painter().add(glass::highlight(r, 11.0, 60));
                         } else if resp.hovered() {
-                            ui.painter().rect_filled(r, 10.0, p.fill);
+                            ui.painter().rect_filled(r, 11.0, p.fill);
                         }
-                        focus_ring(ui, &resp, r, 10.0);
-                        ui.painter().text(r.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, *icon, FontId::proportional(15.0), p.accent);
+                        focus_ring(ui, &resp, r, 11.0);
+                        let color = if selected { Color32::WHITE } else { p.text };
+                        ui.painter().text(r.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, *icon, FontId::proportional(15.0), if selected { color } else { p.text2 });
                         let font = if selected { FontId::new(13.5, FontFamily::Name("bold".into())) } else { FontId::proportional(13.5) };
-                        let color = if selected { p.accent } else { p.text };
                         ui.painter().text(r.left_center() + vec2(42.0, 0.0), Align2::LEFT_CENTER, *label, font, color);
                         if *pg == Page::Overlay && self.overlay_on {
                             ui.painter().circle_filled(r.right_center() - vec2(16.0, 0.0), 4.0, p.green);
@@ -1838,25 +1839,26 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(Frame::NONE.inner_margin(Margin { left: 16, right: 14, top: 10, bottom: 12 })).show(ui, |ui| {
             let (_, _, title, sub) = PAGES.iter().find(|x| x.0 == self.page).copied().unwrap_or(PAGES[0]);
             // Barre du haut en verre: titre, sous-titre, recherche.
-            glass_card(ui, 18.0, 10, |ui| ui.horizontal(|ui| {
-                ui.add_space(8.0);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(4.0);
                 ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(bold(title, 21.0));
-                    ui.label(RichText::new(sub).color(p.text2).size(12.5));
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(bold(title, 28.0));
+                    ui.label(RichText::new(sub).color(p.text2).size(13.0));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let te = egui::TextEdit::singleline(&mut self.search)
                         .id(Id::unique("search"))
                         .hint_text("🔍  Rechercher   Ctrl+F")
-                        .desired_width(230.0)
-                        .frame(Frame::new().fill(p.fill).corner_radius(16.0).inner_margin(Margin::symmetric(14, 7)));
+                        .desired_width(240.0)
+                        .frame(Frame::new().fill(p.glass_hi).stroke(Stroke::new(1.0, p.rim)).corner_radius(18.0).inner_margin(Margin::symmetric(14, 9)));
                     if ui.add(te).changed() && !self.search.is_empty() {
                         self.page = Page::Tweaks;
                     }
                 });
-            }));
-            ui.add_space(10.0);
+            });
+            ui.add_space(14.0);
             // Optimisations a sa propre colonne de catégories.
             let tabs: Vec<String> = if self.page == Page::Tweaks { vec![] } else { page_tabs(self.page).iter().map(|t| t.to_string()).collect() };
             if !tabs.is_empty() {

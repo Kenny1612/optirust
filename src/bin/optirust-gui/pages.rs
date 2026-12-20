@@ -33,20 +33,20 @@ impl App {
             ui.add_space(8.0);
         }
         ui.columns(4, |c| {
-            if tile(&mut c[0], "⚡", "Optimiser", &format!("Profil {}", PROFILE_NAMES[self.profile])) {
+            if tile(&mut c[0], "⚡", Color32::from_rgb(0x00, 0x7A, 0xFF), "Optimiser", &format!("Profil {}", PROFILE_NAMES[self.profile])) {
                 *act = Some(self.confirm_profile());
             }
             let sub = self.estimate.map_or("Temporaires et caches".into(), |e| format!("{:.0} Mo à libérer", e as f64 / 1e6));
-            if tile(&mut c[1], "🗑", "Nettoyer", &sub) {
+            if tile(&mut c[1], "🗑", Color32::from_rgb(0x30, 0xB0, 0xC7), "Nettoyer", &sub) {
                 self.page = Page::Clean;
                 *act = Some(Act::Estimate);
             }
-            if tile(&mut c[2], "🌐", "Tester le DNS", "Trouver le plus rapide") {
+            if tile(&mut c[2], "🌐", Color32::from_rgb(0x58, 0x56, 0xD6), "Tester le DNS", "Trouver le plus rapide") {
                 self.page = Page::Network;
                 *act = Some(Act::DnsTest);
             }
             let sub = if overlay_on { format!("Actif · {}", self.ocfg.hotkey) } else { "Désactivé".into() };
-            if tile(&mut c[3], "📊", "Overlay", &sub) {
+            if tile(&mut c[3], "📊", Color32::from_rgb(0xAF, 0x52, 0xDE), "Overlay", &sub) {
                 *act = Some(Act::Overlay(!overlay_on));
             }
         });
