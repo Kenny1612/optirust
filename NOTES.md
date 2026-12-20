@@ -1,6 +1,6 @@
-## Nouveautés 0.14.1
+## Nouveautés 0.15.0
 
-**Correctif**
-- Le logo d'optirust s'affiche maintenant dans la barre des tâches. Avant, Windows montrait une icône générique quand l'application était lancée après la demande d'autorisation administrateur.
+**Nouveau**
+- Page Sessions: un bouton « Exporter en image » enregistre le comparatif avant / après et ses graphiques dans une image PNG, facile à partager. L'image s'ouvre aussitôt et reste rangée dans le dossier des sessions.
 
-Contient aussi toutes les nouveautés de la 0.14.0 (graphiques, score 3D, PC en 3D).
+Contient aussi toutes les nouveautés de la 0.14 (graphiques, score 3D, PC en 3D, logo dans la barre des tâches).
