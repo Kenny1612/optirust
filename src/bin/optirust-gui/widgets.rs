@@ -38,11 +38,13 @@ pub(crate) fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     card_with(ui, 22.0, 18, add)
 }
 
-/// Carte de contenu: opaque (le verre est réservé à la barre latérale, la barre du haut et les fenêtres).
+/// Carte de contenu en verre dépoli: assez couvrante pour garder un contraste de 4,5:1 sur les couleurs du fond.
 pub(crate) fn card_with<R>(ui: &mut Ui, r: f32, margin: i8, add: impl FnOnce(&mut Ui) -> R) -> R {
     let p = pal();
+    let a = if OPAQUE.load(Ordering::Relaxed) { 1.0 } else { 0.72 };
     Frame::new()
-        .fill(p.card)
+        .fill(p.card.gamma_multiply(a))
+        .stroke(Stroke::new(1.0, p.rim))
         .corner_radius(r.min(16.0))
         .inner_margin(Margin::same(margin))
         .shadow(Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_black_alpha(p.shadow / 2 + 4) })

@@ -85,7 +85,7 @@ fn pal_base() -> Pal {
             green: Color32::from_rgb(0x30, 0xD1, 0x58),
             orange: Color32::from_rgb(0xFF, 0x9F, 0x0A),
             red: Color32::from_rgb(0xFF, 0x45, 0x3A),
-            blobs: [c(10, 132, 255, 120), c(191, 90, 242, 105), c(100, 210, 255, 70), c(255, 55, 95, 65)],
+            blobs: [c(10, 132, 255, 170), c(191, 90, 242, 150), c(100, 210, 255, 120), c(255, 55, 95, 105)],
         }
     } else {
         Pal {
@@ -106,7 +106,7 @@ fn pal_base() -> Pal {
             green: Color32::from_rgb(0x24, 0x8A, 0x3D),
             orange: Color32::from_rgb(0xFF, 0x95, 0x00),
             red: Color32::from_rgb(0xFF, 0x3B, 0x30),
-            blobs: [c(0, 102, 204, 80), c(175, 82, 222, 55), c(90, 200, 250, 60), c(255, 55, 95, 30)],
+            blobs: [c(0, 122, 255, 135), c(175, 82, 222, 105), c(90, 200, 250, 115), c(255, 55, 95, 70)],
         }
     }
 }

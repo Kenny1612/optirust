@@ -1,6 +1,8 @@
-## Nouveautés 0.15.0
+## Nouveautés 0.15.1
 
-**Nouveau**
-- Page Sessions: un bouton « Exporter en image » enregistre le comparatif avant / après et ses graphiques dans une image PNG, facile à partager. L'image s'ouvre aussitôt et reste rangée dans le dossier des sessions.
+**Plus « verre liquide »**
+- Fond plus coloré, en clair comme en sombre.
+- Les cartes deviennent du verre dépoli: on devine les couleurs derrière, avec un fin liseré lumineux. Le texte garde un contraste suffisant pour rester lisible.
+- Si les effets de transparence sont coupés dans Windows, les cartes redeviennent opaques.
 
-Contient aussi toutes les nouveautés de la 0.14 (graphiques, score 3D, PC en 3D, logo dans la barre des tâches).
+Contient aussi la 0.15.0: bouton « Exporter en image » sur la page Sessions.
